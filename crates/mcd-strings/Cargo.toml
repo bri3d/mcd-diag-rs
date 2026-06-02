@@ -1,0 +1,10 @@
+[package]
+name = "mcd-strings"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "MCD AStringData/UStringData string pools and DJB2 hashing"
+
+[dependencies]
+flate2.workspace = true
+thiserror.workspace = true

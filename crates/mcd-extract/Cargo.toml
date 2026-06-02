@@ -1,0 +1,18 @@
+[package]
+name = "mcd-extract"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Project traversal, parse_dop port, and per-section JSON builders"
+
+[dependencies]
+mcd-pbl.workspace = true
+mcd-strings.workspace = true
+mcd-objects.workspace = true
+mcd-schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+rayon.workspace = true
+csv.workspace = true

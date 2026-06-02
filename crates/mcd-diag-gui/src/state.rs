@@ -1,0 +1,647 @@
+//! Application state — the `State` model, the GUI enums, and the run-state
+//! types. Messages live in `message`, the reducer in `update`.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use iced::widget::{combo_box, pane_grid};
+
+use mcd_db::basic_settings::BasicSettingsFile;
+use mcd_db::freezeframe::FreezeFrameCatalog;
+use mcd_db::index::{BaseVariantIndex, McdIndex};
+use mcd_db::model::DidDef;
+use mcd_db::mwb::Mwb;
+use mcd_db::output_tests::OutputTestsFile;
+use mcd_db::routing::RoutingCache;
+
+// ─── Interface kinds ────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InterfaceKind {
+    #[default]
+    Panda,
+    J2534,
+    J2534IsoTp,
+    Fake,
+}
+
+impl InterfaceKind {
+    pub const ALL: [Self; 4] = [Self::Panda, Self::J2534, Self::J2534IsoTp, Self::Fake];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Panda => "Panda (USB)",
+            Self::J2534 => "J2534 (raw CAN + soft ISO-TP)",
+            Self::J2534IsoTp => "J2534 (native ISO 15765)",
+            Self::Fake => "Fake (fixture file)",
+        }
+    }
+}
+
+impl std::fmt::Display for InterfaceKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+// ─── Tabs ───────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Identification,
+    Dids,
+    Dtcs,
+    Adaptations,
+    Coding,
+    BasicSettings,
+    OutputTests,
+}
+
+impl Tab {
+    pub const ALL: [Self; 7] = [
+        Self::Identification,
+        Self::Dids,
+        Self::Dtcs,
+        Self::Adaptations,
+        Self::Coding,
+        Self::BasicSettings,
+        Self::OutputTests,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Identification => "Identification",
+            Self::Dids => "DIDs (Measured Values)",
+            Self::Dtcs => "DTCs",
+            Self::Adaptations => "Adaptations",
+            Self::Coding => "Coding",
+            Self::BasicSettings => "Basic Settings",
+            Self::OutputTests => "Output Tests",
+        }
+    }
+}
+
+// ─── Record kind ────────────────────────────────────────────────────────────
+
+/// Which catalog a shared Adapt/Coding view, op, or message acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordKind {
+    Adapt,
+    Coding,
+}
+
+impl RecordKind {
+    /// Human label for log lines and headings.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Adapt => "Adaptation",
+            Self::Coding => "Coding",
+        }
+    }
+}
+
+// ─── List / detail split ────────────────────────────────────────────────────
+
+/// Which half of a draggable list/detail split a pane renders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneRole {
+    List,
+    Detail,
+}
+
+/// Drag-resizable list/detail split, shared by every list/detail tab.
+///
+/// Newtype so [`State`] can still derive `Default` — `pane_grid::State` cannot.
+pub struct SplitPanes(pub pane_grid::State<PaneRole>);
+
+impl Default for SplitPanes {
+    fn default() -> Self {
+        Self(pane_grid::State::with_configuration(
+            pane_grid::Configuration::Split {
+                axis: pane_grid::Axis::Vertical,
+                ratio: 0.42,
+                a: Box::new(pane_grid::Configuration::Pane(PaneRole::List)),
+                b: Box::new(pane_grid::Configuration::Pane(PaneRole::Detail)),
+            },
+        ))
+    }
+}
+
+// ─── DTC status filter ──────────────────────────────────────────────────────
+
+/// Filter for the DTC list, applied to the ISO 14229-1 status byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DtcFilter {
+    /// Show every DTC the ECU reported.
+    All,
+    /// `confirmedDTC` / `testFailed` / `warningIndicatorRequested` set — the
+    /// default, so a fresh read shows the faults that matter first.
+    #[default]
+    ActiveOrMil,
+    /// `confirmedDTC` or `testFailed` set — stored, or failing right now.
+    Active,
+    /// `warningIndicatorRequested` set — the DTC is illuminating the MIL.
+    Mil,
+}
+
+impl DtcFilter {
+    /// `testFailed` — the most recent self-test failed.
+    const TEST_FAILED: u8 = 0x01;
+    /// `confirmedDTC` — the fault is stored in the ECU's fault memory.
+    const CONFIRMED: u8 = 0x08;
+    /// `warningIndicatorRequested` — the DTC is requesting the MIL.
+    const WARNING_INDICATOR: u8 = 0x80;
+    /// A DTC counts as "active" if it is stored or currently failing.
+    const ACTIVE: u8 = Self::TEST_FAILED | Self::CONFIRMED;
+
+    pub const ALL: [Self; 4] = [Self::All, Self::ActiveOrMil, Self::Active, Self::Mil];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All DTCs",
+            Self::ActiveOrMil => "Active or MIL",
+            Self::Active => "Active only",
+            Self::Mil => "MIL only",
+        }
+    }
+
+    /// Whether a DTC with the given UDS status byte passes this filter.
+    pub fn matches(self, status: u8) -> bool {
+        match self {
+            Self::All => true,
+            Self::Active => status & Self::ACTIVE != 0,
+            Self::Mil => status & Self::WARNING_INDICATOR != 0,
+            Self::ActiveOrMil => status & (Self::ACTIVE | Self::WARNING_INDICATOR) != 0,
+        }
+    }
+}
+
+impl std::fmt::Display for DtcFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+// ─── Connection metadata ────────────────────────────────────────────────────
+
+/// Result of connecting + reading identification. Owned by the GUI so it
+/// survives page transitions.
+#[derive(Debug, Default, Clone)]
+pub struct EcuSession {
+    /// Raw identification key/value pairs (DIDs from `mqb_modules::DATA_RECORDS`).
+    pub identification: BTreeMap<String, String>,
+    /// Detected EV short name (e.g. `"EV_ECM00CSI01105E907309A_001"`).
+    pub detected_ev: Option<String>,
+    /// Loaded BV + (optional) EV overlay.
+    pub mwb: Option<Arc<Mwb>>,
+    /// Loaded DTC table.
+    pub dtcs: Option<Arc<Vec<mcd_db::model::Dtc>>>,
+    /// Loaded Basic Settings catalog (matched EV file, if available).
+    pub basic_settings: Option<Arc<BasicSettingsFile>>,
+    /// Loaded Output Tests catalog (matched EV file, if available).
+    pub output_tests: Option<Arc<OutputTestsFile>>,
+    /// Adaptation records (read via UDS 0x22).
+    pub adapts: Option<Arc<Vec<DidDef>>>,
+    /// VW Coding records (read via UDS 0x22).
+    pub coding: Option<Arc<Vec<DidDef>>>,
+    /// Freeze-frame / extended-data schema (UDS 0x19 0x06).
+    pub freeze_frames: Option<Arc<FreezeFrameCatalog>>,
+}
+
+// ─── State ──────────────────────────────────────────────────────────────────
+
+#[derive(Default)]
+pub struct State {
+    // Setup form ----------------------------------------------------------
+    /// Text-field contents for the manual MCD-root browse flow.  Unused
+    /// once a `MCD_Data_Output.zip` is auto-detected next to the exe.
+    pub mcd_root_input: String,
+    pub index: Option<Arc<McdIndex>>,
+    /// Lazy `(platform, BV) → CanAddresses` cache; shared with async ops.
+    pub routing: Arc<RoutingCache>,
+    pub platforms: Vec<String>,
+    pub selected_platform: Option<String>,
+    pub base_variants: Vec<String>,
+    pub selected_bv: Option<String>,
+    /// Type-to-search state for the base-variant combo box; rebuilt by
+    /// [`sync_bv_combo`](State::sync_bv_combo) whenever `base_variants` changes.
+    pub bv_combo: combo_box::State<String>,
+
+    // Interface
+    pub interface_kind: InterfaceKind,
+    pub j2534_dll_path: String,
+    pub fake_path: String,
+
+    /// Live transport session, present once a connect succeeds. Every
+    /// subsequent UDS op clones this handle and sends the actor a command
+    /// instead of rebuilding the adapter.
+    pub session_handle: Option<crate::transport::SessionHandle>,
+
+    /// Fires when the current session's transport actor has fully released
+    /// the hardware. A reconnect awaits this so the new `PassThruOpen` can't
+    /// race the old `PassThruClose`.
+    pub transport_done: Option<tokio::sync::oneshot::Receiver<()>>,
+
+    // Running operation
+    pub status: Status,
+    pub log: Vec<String>,
+
+    // Session data
+    pub session: EcuSession,
+    pub tab: Tab,
+
+    /// Drag-resizable list/detail split shared by every list/detail tab.
+    pub split: SplitPanes,
+
+    // Active DID single-read result
+    pub selected_did: Option<u16>,
+    pub did_decode: Vec<mcd_db::codec::DecodedRow>,
+    pub did_decode_raw: Option<Vec<u8>>,
+
+    // DID list filter
+    pub did_filter: String,
+
+    // Adaptations
+    pub adapt_filter: String,
+    pub selected_adapt: Option<u32>,
+    pub adapt_decode: Vec<mcd_db::codec::DecodedRow>,
+    pub adapt_decode_raw: Option<Vec<u8>>,
+    /// Edited values for the selected adaptation's `VALUE` parameters, keyed
+    /// by parameter index. Pre-filled from the last read.
+    pub adapt_inputs: BTreeMap<usize, String>,
+
+    // Coding
+    pub coding_filter: String,
+    pub selected_coding: Option<u32>,
+    pub coding_decode: Vec<mcd_db::codec::DecodedRow>,
+    pub coding_decode_raw: Option<Vec<u8>>,
+    /// Edited values for the selected coding record — see `adapt_inputs`.
+    pub coding_inputs: BTreeMap<usize, String>,
+    /// Hex repair-shop / workshop code written to DID 0xF198 before a coding
+    /// write. Empty = skip the fingerprint write.
+    pub workshop_code: String,
+    /// Numeric SecurityAccess login code (usually 5 digits) the user types
+    /// into the "Log in" field.
+    pub login_code: String,
+    /// Current SecurityAccess login state — `Active` holds the validated
+    /// code, re-applied inside the session of each protected write.
+    pub login: LoginState,
+    /// A write staged by "Write…" and awaiting the explicit confirmation.
+    pub write_confirm: Option<WriteConfirm>,
+
+    // DTC freeze-frame snapshots, keyed by 24-bit DTC.
+    pub freeze_frames_for_dtc: BTreeMap<u32, FreezeFrameSnapshot>,
+    /// Tracks which DTC's snapshot is currently being fetched.
+    pub freeze_frame_fetch: Option<u32>,
+    /// Status filter applied to the DTC list view.
+    pub dtc_filter: DtcFilter,
+
+    // Basic Settings
+    pub bs_filter: String,
+    pub selected_routine: Option<u32>,
+    /// Most recently observed live status of the selected routine.
+    pub routine_run_state: RoutineRunState,
+    /// Decoded rows from the routine's most recent result payload.
+    pub routine_decode: Vec<mcd_db::codec::DecodedRow>,
+    pub routine_decode_raw: Option<Vec<u8>>,
+    /// When `Some`, the GUI is actively polling this RID at 200 ms.
+    pub polling_rid: Option<u32>,
+    /// User-entered inputs for the selected routine's `VALUE` request
+    /// parameters, keyed by parameter index. Cleared on a new selection.
+    pub routine_inputs: BTreeMap<usize, String>,
+
+    // Output Tests
+    pub ot_filter: String,
+    /// IO-Control identifier of the selected output test.
+    pub selected_test: Option<u32>,
+    /// User-entered inputs for the selected test's IO-control-data
+    /// parameters, keyed by parameter index. Seeded from the database
+    /// defaults on selection (see `encode::prefill_defaults`).
+    pub ot_inputs: BTreeMap<usize, String>,
+    /// Live lifecycle of the selected output test.
+    pub ot_run_state: OutputTestRunState,
+    /// Raw bytes of the most recent UDS 0x2F positive-response echo.
+    pub ot_response_raw: Option<Vec<u8>>,
+}
+
+/// One decoded extended-data record returned by UDS 0x19 0x06 for a single DTC.
+#[derive(Debug, Default, Clone)]
+pub struct FreezeFrameSnapshot {
+    /// Raw payload bytes (after the 3-byte DTC echo + status byte).
+    pub raw: Vec<u8>,
+    /// Decoded entries, one per snapshot record found in the response.
+    pub records: Vec<FreezeFrameRecordRows>,
+    /// Error from the last fetch attempt, if any.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FreezeFrameRecordRows {
+    pub record_id: u32,
+    pub name: String,
+    pub rows: Vec<mcd_db::codec::DecodedRow>,
+}
+
+/// High-level lifecycle of a Basic-Settings routine in the GUI.
+#[derive(Debug, Default, Clone)]
+pub enum RoutineRunState {
+    /// No interaction yet.
+    #[default]
+    Idle,
+    /// `routine_control(Start)` is in flight.
+    Starting,
+    /// Successfully started; we are polling the status until terminal.
+    Running,
+    /// The routine reported a terminal status (completed / stopped / failed).
+    Finished(String),
+    /// User pressed Stop or an error caused us to abort.
+    Stopped,
+    /// Last operation failed; message is in `state.log` too.
+    Error(String),
+}
+
+impl RoutineRunState {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Idle => "Idle".into(),
+            Self::Starting => "Starting…".into(),
+            Self::Running => "Running (polling)".into(),
+            Self::Finished(s) => format!("Finished — {s}"),
+            Self::Stopped => "Stopped".into(),
+            Self::Error(e) => format!("Error: {e}"),
+        }
+    }
+}
+
+/// Lifecycle of an Output Test (UDS 0x2F) in the GUI.
+///
+/// Output tests are fire-and-forget — no results poll — so `Running` simply
+/// means the ECU accepted the `shortTermAdjustment` request and is holding
+/// the actuator until `returnControlToECU`.
+#[derive(Debug, Default, Clone)]
+pub enum OutputTestRunState {
+    /// No interaction yet.
+    #[default]
+    Idle,
+    /// The `shortTermAdjustment` request is in flight.
+    Starting,
+    /// The ECU accepted the test and is driving the actuator.
+    Running,
+    /// The `returnControlToECU` request is in flight.
+    Stopping,
+    /// Control was handed back to the ECU.
+    Stopped,
+    /// The last operation failed; the message is in `state.log` too.
+    Error(String),
+}
+
+impl OutputTestRunState {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Idle => "Idle".into(),
+            Self::Starting => "Starting…".into(),
+            Self::Running => "Running — actuator driven by tester".into(),
+            Self::Stopping => "Returning control to ECU…".into(),
+            Self::Stopped => "Stopped — control returned to ECU".into(),
+            Self::Error(e) => format!("Error: {e}"),
+        }
+    }
+    /// Whether a 0x2F request is currently on the wire.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Starting | Self::Stopping)
+    }
+}
+
+/// SecurityAccess "login" state for adaptation/coding/basic-settings writes.
+#[derive(Debug, Default, Clone)]
+pub enum LoginState {
+    /// Not logged in — protected writes will likely return NRC 0x33.
+    #[default]
+    Idle,
+    /// The 0x27 handshake succeeded for this numeric code; it is re-sent
+    /// inside the session of every subsequent protected write.
+    Active(u32),
+    /// The last login attempt failed; message also in `state.log`.
+    Failed(String),
+}
+
+impl LoginState {
+    /// The validated login code, when logged in — `None` otherwise.
+    pub fn code(&self) -> Option<u32> {
+        match self {
+            Self::Active(c) => Some(*c),
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Idle => "not logged in".into(),
+            Self::Active(c) => format!("logged in — code {c}"),
+            Self::Failed(e) => format!("login failed: {e}"),
+        }
+    }
+}
+
+/// A record write encoded by "Write…" and awaiting the user's confirmation.
+#[derive(Debug, Clone)]
+pub struct WriteConfirm {
+    pub kind: RecordKind,
+    /// Record DID to write (UDS 0x2E).
+    pub did: u32,
+    /// Encoded record payload.
+    pub bytes: Vec<u8>,
+    /// Prelude `(DID, data)` writes sent first, in order — the programmingDate
+    /// (0xF199) and workshop code (0xF198). Empty = none.
+    pub fingerprint: Vec<(u16, Vec<u8>)>,
+    /// SecurityAccess login code re-applied in-session before the write —
+    /// `Some` when logged in (see [`LoginState`]).
+    pub login: Option<u32>,
+}
+
+impl State {
+    /// The initial application state: [`Default`] with the workshop-code field
+    /// pre-seeded ([`crate::fingerprint::DEFAULT_WORKSHOP_CODE`]) so the
+    /// fingerprint write works without the user configuring anything.
+    pub fn initial() -> Self {
+        Self {
+            workshop_code: crate::fingerprint::DEFAULT_WORKSHOP_CODE.to_string(),
+            ..Self::default()
+        }
+    }
+
+    pub fn log(&mut self, msg: impl Into<String>) {
+        let line = msg.into();
+        tracing::info!("{line}");
+        self.log.push(line);
+        if self.log.len() > 500 {
+            let drop = self.log.len() - 500;
+            self.log.drain(0..drop);
+        }
+    }
+
+    /// Rebuild the base-variant combo box from the current `base_variants`.
+    /// Call after every assignment to `base_variants`.
+    pub fn sync_bv_combo(&mut self) {
+        self.bv_combo = combo_box::State::new(self.base_variants.clone());
+    }
+
+    pub fn current_bv(&self) -> Option<&BaseVariantIndex> {
+        let idx = self.index.as_ref()?;
+        let platform = self.selected_platform.as_deref()?;
+        let bv = self.selected_bv.as_deref()?;
+        idx.base_variant(platform, bv)
+    }
+
+    /// Whether the loaded data source is a packed ZIP archive.  When true the
+    /// setup panel hides the MCD-root browse row — the data was found
+    /// automatically next to the executable.
+    pub fn data_from_zip(&self) -> bool {
+        self.index
+            .as_ref()
+            .is_some_and(|i| i.source.is_zip())
+    }
+
+    /// Short label for the loaded data source (a ZIP path or a directory).
+    pub fn data_label(&self) -> String {
+        self.index
+            .as_ref()
+            .map(|i| i.source.describe())
+            .unwrap_or_default()
+    }
+
+    pub fn selected_routine_def(&self) -> Option<&mcd_db::basic_settings::Routine> {
+        let bs = self.session.basic_settings.as_ref()?;
+        let rid = self.selected_routine?;
+        bs.routines.iter().find(|r| r.rid == rid)
+    }
+
+    pub fn selected_test_def(&self) -> Option<&mcd_db::output_tests::OutputTest> {
+        let ot = self.session.output_tests.as_ref()?;
+        let did = self.selected_test?;
+        ot.tests.iter().find(|t| t.did == did)
+    }
+
+    /// Edited inputs for the given record catalog.
+    pub fn record_inputs(&self, kind: RecordKind) -> &BTreeMap<usize, String> {
+        match kind {
+            RecordKind::Adapt => &self.adapt_inputs,
+            RecordKind::Coding => &self.coding_inputs,
+        }
+    }
+
+    pub fn record_inputs_mut(&mut self, kind: RecordKind) -> &mut BTreeMap<usize, String> {
+        match kind {
+            RecordKind::Adapt => &mut self.adapt_inputs,
+            RecordKind::Coding => &mut self.coding_inputs,
+        }
+    }
+
+    /// The DID currently selected in the given record catalog.
+    pub fn selected_record_did(&self, kind: RecordKind) -> Option<u32> {
+        match kind {
+            RecordKind::Adapt => self.selected_adapt,
+            RecordKind::Coding => self.selected_coding,
+        }
+    }
+
+    /// Look up a record definition by DID in the given catalog.
+    pub fn record_def(&self, kind: RecordKind, did: u32) -> Option<&DidDef> {
+        let records = match kind {
+            RecordKind::Adapt => self.session.adapts.as_ref()?,
+            RecordKind::Coding => self.session.coding.as_ref()?,
+        };
+        records.iter().find(|d| d.did == did)
+    }
+
+    /// Mutable access to the per-kind decode + input state, for the shared
+    /// read handler. Returns `None` when the catalog isn't loaded.
+    pub fn record_view_mut(&mut self, kind: RecordKind) -> RecordViewMut<'_> {
+        match kind {
+            RecordKind::Adapt => RecordViewMut {
+                catalog: self.session.adapts.as_ref().map(|v| v.as_slice()),
+                selected: &mut self.selected_adapt,
+                decode: &mut self.adapt_decode,
+                decode_raw: &mut self.adapt_decode_raw,
+                inputs: &mut self.adapt_inputs,
+            },
+            RecordKind::Coding => RecordViewMut {
+                catalog: self.session.coding.as_ref().map(|v| v.as_slice()),
+                selected: &mut self.selected_coding,
+                decode: &mut self.coding_decode,
+                decode_raw: &mut self.coding_decode_raw,
+                inputs: &mut self.coding_inputs,
+            },
+        }
+    }
+
+    pub fn can_connect(&self) -> bool {
+        self.index.is_some()
+            && self.selected_platform.is_some()
+            && self.selected_bv.is_some()
+            // The Fake interface is the only one needing a fixture path.
+            && (self.interface_kind != InterfaceKind::Fake || !self.fake_path.trim().is_empty())
+            && !self.status.is_busy()
+    }
+}
+
+/// Bundle of mutable refs to the per-kind record state for [`State::record_view_mut`].
+pub struct RecordViewMut<'a> {
+    pub catalog: Option<&'a [DidDef]>,
+    pub selected: &'a mut Option<u32>,
+    pub decode: &'a mut Vec<mcd_db::codec::DecodedRow>,
+    pub decode_raw: &'a mut Option<Vec<u8>>,
+    pub inputs: &'a mut BTreeMap<usize, String>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub enum Status {
+    #[default]
+    Idle,
+    Connecting,
+    Connected,
+    ReadingDid,
+    ReadingDtcs,
+    ClearingDtcs,
+    ReadingAdapt,
+    ReadingCoding,
+    ReadingFreezeFrame,
+    WritingRecord,
+    LoggingIn,
+    Error(String),
+}
+
+impl Status {
+    /// Whether a UDS operation is in flight — gates action buttons so the
+    /// user can't queue a second request while one is on the wire.
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Status::Connecting
+                | Status::ReadingDid
+                | Status::ReadingDtcs
+                | Status::ClearingDtcs
+                | Status::ReadingAdapt
+                | Status::ReadingCoding
+                | Status::ReadingFreezeFrame
+                | Status::WritingRecord
+                | Status::LoggingIn
+        )
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Status::Idle => "Idle".into(),
+            Status::Connecting => "Connecting…".into(),
+            Status::Connected => "Connected".into(),
+            Status::ReadingDid => "Reading DID…".into(),
+            Status::ReadingDtcs => "Reading DTCs…".into(),
+            Status::ClearingDtcs => "Clearing DTCs…".into(),
+            Status::ReadingAdapt => "Reading Adaptation…".into(),
+            Status::ReadingCoding => "Reading Coding…".into(),
+            Status::ReadingFreezeFrame => "Reading Freeze Frame…".into(),
+            Status::WritingRecord => "Writing…".into(),
+            Status::LoggingIn => "Security login…".into(),
+            Status::Error(e) => format!("Error: {e}"),
+        }
+    }
+}

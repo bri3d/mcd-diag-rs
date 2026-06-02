@@ -1,0 +1,148 @@
+//! GUI messages and the async-op result payloads they carry.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use iced::widget::pane_grid;
+
+use mcd_db::basic_settings::BasicSettingsFile;
+use mcd_db::freezeframe::FreezeFrameCatalog;
+use mcd_db::index::McdIndex;
+use mcd_db::model::DidDef;
+use mcd_db::mwb::Mwb;
+use mcd_db::output_tests::OutputTestsFile;
+
+use crate::state::{DtcFilter, InterfaceKind, RecordKind, Tab};
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    McdRootChanged(String),
+    BrowseMcdRoot,
+    McdRootPicked(Option<PathBuf>),
+    IndexLoaded(Result<Arc<McdIndex>, String>),
+
+    PlatformChosen(String),
+    BvChosen(String),
+
+    InterfaceKindChanged(InterfaceKind),
+    J2534DllChanged(String),
+    FakePathChanged(String),
+    BrowseFakePath,
+    FakePathPicked(Option<PathBuf>),
+
+    Connect,
+    ConnectResult(Result<ConnectOutcome, String>),
+
+    TabChanged(Tab),
+
+    /// The list/detail split divider was dragged.
+    PaneResized(pane_grid::ResizeEvent),
+
+    DidSelected(u16),
+    ReadDid(u16),
+    DidReadResult(Result<DidReadOutcome, String>),
+
+    ReadDtcs,
+    DtcReadResult(Result<Vec<RawDtcEntry>, String>),
+    DtcFilterChanged(DtcFilter),
+    ClearDtcs,
+    ClearDtcsResult(Result<(), String>),
+
+    DidFilterChanged(String),
+
+    AdaptFilterChanged(String),
+    AdaptSelected(u32),
+    ReadAdapt(u32),
+    AdaptReadResult(Result<RecordReadOutcome, String>),
+
+    CodingFilterChanged(String),
+    CodingSelected(u32),
+    ReadCoding(u32),
+    CodingReadResult(Result<RecordReadOutcome, String>),
+
+    // ── SecurityAccess login ──
+    /// The numeric SecurityAccess login-code field changed.
+    LoginCodeChanged(String),
+    /// "Log in" pressed — run the 0x27 seed/key handshake.
+    SecurityLogin,
+    /// Result of the standalone login handshake; `code` is the code tried.
+    SecurityLoginResult { code: u32, result: Result<(), String> },
+
+    // ── Adapt / Coding write ──
+    /// A record's `VALUE` parameter input field changed.
+    RecordInputChanged { kind: RecordKind, param_index: usize, value: String },
+    /// The workshop / repair-shop code (DID 0xF198) hex field changed.
+    WorkshopCodeChanged(String),
+    /// "Write…" pressed — encode the edits and stage them for confirmation.
+    WriteRecord(RecordKind),
+    /// "Confirm write" pressed — send the staged write to the ECU.
+    ConfirmWriteRecord,
+    /// "Cancel" pressed — discard the staged write.
+    CancelWriteRecord,
+    WriteRecordResult { kind: RecordKind, did: u32, result: Result<(), String> },
+
+    FetchFreezeFrame(u32),
+    FreezeFrameResult { dtc_24: u32, result: Result<Vec<u8>, String> },
+
+    BsFilterChanged(String),
+    RoutineSelected(u32),
+    /// A `VALUE` request parameter's input field changed.
+    RoutineInputChanged { param_index: usize, value: String },
+    StartRoutine(u32),
+    StopRoutine(u32),
+    /// Subscription tick — polls the basic-setting status if `polling_rid` is set.
+    PollRoutineTick,
+    RoutineStartResult(Result<Option<Vec<u8>>, String>),
+    RoutineStopResult(Result<(), String>),
+    RoutineResultsTick(Result<Option<Vec<u8>>, String>),
+
+    // ── Output Tests ──
+    OtFilterChanged(String),
+    OutputTestSelected(u32),
+    /// An IO-control-data parameter's input field changed.
+    OtInputChanged { param_index: usize, value: String },
+    /// "Run" pressed — encode the IO-control-data and send 0x2F …03.
+    RunOutputTest(u32),
+    /// "Stop" pressed — send 0x2F …00 (returnControlToECU).
+    StopOutputTest(u32),
+    OutputTestRunResult(Result<Vec<u8>, String>),
+    OutputTestStopResult(Result<Vec<u8>, String>),
+
+    ClearLog,
+}
+
+/// Result of connecting + reading identification, plus the MCD database
+/// files loaded for the detected variant.
+#[derive(Debug, Clone)]
+pub struct ConnectOutcome {
+    pub identification: BTreeMap<String, String>,
+    pub detected_ev: Option<String>,
+    pub mwb: Arc<Mwb>,
+    pub basic_settings: Option<Arc<BasicSettingsFile>>,
+    pub output_tests: Option<Arc<OutputTestsFile>>,
+    pub adapts: Option<Arc<Vec<DidDef>>>,
+    pub coding: Option<Arc<Vec<DidDef>>>,
+    pub freeze_frames: Option<Arc<FreezeFrameCatalog>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DidReadOutcome {
+    pub did: u16,
+    pub raw: Vec<u8>,
+}
+
+/// Result of an Adapt / Coding read. `did` routes the response back to the
+/// right table.
+#[derive(Debug, Clone)]
+pub struct RecordReadOutcome {
+    pub did: u32,
+    pub raw: Vec<u8>,
+}
+
+/// One DTC entry as read from UDS 0x19 0x02 (3-byte DTC + status byte).
+#[derive(Debug, Clone)]
+pub struct RawDtcEntry {
+    pub dtc_24: u32,
+    pub status: u8,
+}

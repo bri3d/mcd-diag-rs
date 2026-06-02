@@ -1,0 +1,55 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "BSD-3-Clause"
+
+[workspace.dependencies]
+# Local — diagnostics consumer + GUI
+mcd-db = { path = "crates/mcd-db" }
+
+# Local — MCD extraction pipeline (formerly the side-by-side `mcd-db-processor`
+# repo, merged in so all MCD tooling lives in one workspace). `mcd-extract`
+# turns a raw MCD project tree into the all-JSON data set that `mcd-db`
+# consumes; `mcd-schema` is the shared producer/consumer JSON contract.
+mcd-pbl     = { path = "crates/mcd-pbl" }
+mcd-strings = { path = "crates/mcd-strings" }
+mcd-objects = { path = "crates/mcd-objects" }
+mcd-schema  = { path = "crates/mcd-schema" }
+mcd-extract = { path = "crates/mcd-extract" }
+
+# Shared crates from the public mqb-flash-rs repo.
+mqb-transport = { git = "https://github.com/bri3d/mqb-flash-rs" }
+mqb-modules   = { git = "https://github.com/bri3d/mqb-flash-rs" }
+
+# External
+automotive  = { version = "0.4", default-features = false, features = ["panda"] }
+iced        = { version = "0.14", features = ["tokio"] }
+rfd         = "0.17"
+tokio       = { version = "1", features = ["full"] }
+anyhow      = "1"
+thiserror   = "2"
+tracing     = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde       = { version = "1", features = ["derive"] }
+serde_json  = { version = "1", features = ["preserve_order"] }
+flate2      = "1"
+libloading  = "0.9"
+clap        = { version = "4", features = ["derive"] }
+indicatif   = "0.18"
+rayon       = "1"
+csv         = "1"
+mimalloc    = "0.1"
+
+# For local development against an unpushed mqb-flash-rs checkout, uncomment:
+# [patch."https://github.com/bri3d/mqb-flash-rs"]
+# mqb-transport = { path = "../mqb-flash-rs/crates/mqb-transport" }
+# mqb-modules   = { path = "../mqb-flash-rs/crates/mqb-modules" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"

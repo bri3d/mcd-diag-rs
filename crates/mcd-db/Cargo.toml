@@ -1,0 +1,76 @@
+[package]
+name = "mcd-db"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Loader and codec for decompiled ASAM-2 MCD diagnostic data"
+
+[dependencies]
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+thiserror.workspace = true
+tracing.workspace = true
+# The shared output schema (producer/consumer contract) — produced by the
+# `mcd-extract` crate, consumed here.  See `model.rs`.
+mcd-schema.workspace = true
+# Compact binary section format.  `mcd-extract` writes JSON; `pack-data`
+# transcodes it to postcard, and the GUI reads postcard at runtime for
+# smaller archives and faster loads.  See `decode.rs`.
+postcard    = { version = "1", default-features = false, features = ["use-std"] }
+# Runtime ZIP support: the GUI reads a packed `MCD_Data_Output.zip` directly.
+# `default-features = false` keeps the dep pure-Rust (deflate via zlib-rs),
+# so no C toolchain is needed.
+zip         = { version = "8", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"
+# Build fixtures from JSON literals and transcode them to postcard, mirroring
+# what `pack-data` does — see `tests/postcard_roundtrip.rs`.
+serde_json = "1"
+postcard   = { version = "1", default-features = false, features = ["use-std"] }
+
+[[bin]]
+name = "gen-fixture"
+path = "src/bin/gen_fixture.rs"
+required-features = ["tools"]
+
+[[bin]]
+name = "pack-data"
+path = "src/bin/pack_data.rs"
+required-features = ["tools"]
+
+[features]
+default = []
+# Pulls in the dev-tool binaries: `gen-fixture` (builds a FakeCanAdapter
+# fixture from the diagnostic database) and `pack-data` (transcodes the
+# runtime data set to a postcard ZIP).  Off by default — only needed when
+# generating a fixture or packing a release ZIP.
+tools = ["dep:clap", "dep:tracing-subscriber", "dep:mqb-modules", "dep:rayon", "dep:mimalloc"]
+
+[dependencies.clap]
+version  = "4"
+features = ["derive"]
+optional = true
+
+[dependencies.tracing-subscriber]
+version  = "0.3"
+features = ["env-filter"]
+optional = true
+
+# Only used by the `gen-fixture` binary (tools feature) — the canonical
+# DATA_RECORDS identification-DID table.  Private -> public dependency.
+[dependencies.mqb-modules]
+workspace = true
+optional  = true
+
+# `pack-data` (tools feature) transcodes the data set in parallel — one job
+# per file through a `rayon` work-stealing pool — and uses `mimalloc` so the
+# heavy concurrent JSON-parse / postcard-encode allocation does not serialise
+# on the Windows system allocator (see the `mcd-extract` CLI docs).
+[dependencies.rayon]
+workspace = true
+optional  = true
+
+[dependencies.mimalloc]
+workspace = true
+optional  = true

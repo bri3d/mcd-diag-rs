@@ -1,0 +1,10 @@
+/target
+/dist
+*.pdb
+/.claude
+
+# Guard against accidentally committing proprietary data blobs. Generated
+# fixtures and packed data sets live under the ignored /dist; these catch any
+# that land loose at the repo root.
+/*.zip
+/*.can

@@ -1,0 +1,25 @@
+[package]
+name = "mcd-pack-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "iced GUI that turns a raw MCD Projects directory into the runtime ZIP the diagnostics GUI reads"
+
+[[bin]]
+name = "mcd-pack-gui"
+path = "src/main.rs"
+
+[dependencies]
+iced.workspace               = true
+rfd.workspace                = true
+tokio.workspace              = true
+tokio-stream                 = "0.1"
+anyhow.workspace             = true
+tracing.workspace            = true
+tracing-subscriber.workspace = true
+mimalloc.workspace           = true
+rayon.workspace              = true
+
+# The two pipelines this GUI drives.
+mcd-extract.workspace = true
+mcd-db            = { workspace = true, features = ["tools"] }

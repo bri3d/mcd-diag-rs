@@ -1,0 +1,24 @@
+[package]
+name = "mcd-cli"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "mcd-extract — CLI for extracting MCD diagnostic JSON"
+
+[[bin]]
+name = "mcd-extract"
+path = "src/main.rs"
+
+[dependencies]
+mcd-extract.workspace = true
+mcd-objects.workspace = true
+mcd-pbl.workspace = true
+mcd-strings.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+indicatif.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde_json.workspace = true
+rayon.workspace = true
+mimalloc.workspace = true
