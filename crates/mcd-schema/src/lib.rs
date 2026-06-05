@@ -764,8 +764,35 @@ pub struct OutputTest {
 
 // Routing
 
-/// CAN identifier pair for ISO-TP on a UDS channel.
+/// Diagnostic application transport for a base variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Protocol {
+    /// UDS (ISO 14229) over ISO-TP — the default for all modern ECUs.
+    #[default]
+    Uds,
+    /// VW "KWP2000 on CAN": the UDS-compatible service set over VW TP2.0.
+    Kwp2000Tp20,
+}
+
+/// VW TP2.0 channel addressing for a base variant — the inputs the `automotive`
+/// crate's `tp20` module needs to open a channel. Present only when
+/// `protocol == Kwp2000Tp20`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tp20Addressing {
+    /// ECU logical (destination) address — e.g. `0x01` for the engine.
+    pub dest: u8,
+    /// Channel-setup request id (tester → ECU) — e.g. `0x200`.
+    #[serde(with = "hex_u32")]
+    pub setup_id: u32,
+    /// CAN id the ECU transmits from within the connection — e.g. `0x300`.
+    #[serde(with = "hex_u32")]
+    pub ecu_tx_id: u32,
+}
+
+/// Per-base-variant CAN addressing. For [`Protocol::Uds`] the `tx`/`rx` ISO-TP
+/// pair drives the channel; for [`Protocol::Kwp2000Tp20`] the `tp20` field does,
+/// and `tx`/`rx` hold the TP2.0 setup request/response ids for reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CanAddresses {
     /// Tester → ECU (physical request ID).
     #[serde(with = "hex_u32")]
@@ -773,6 +800,13 @@ pub struct CanAddresses {
     /// ECU → tester (USDT response ID).
     #[serde(with = "hex_u32")]
     pub rx: u32,
+    /// Diagnostic transport — defaults to `Uds` for back-compatibility with
+    /// routing tables written before TP2.0 support.
+    #[serde(default)]
+    pub protocol: Protocol,
+    /// TP2.0 channel addressing; `Some` only for [`Protocol::Kwp2000Tp20`].
+    #[serde(default)]
+    pub tp20: Option<Tp20Addressing>,
 }
 
 /// A per-platform table of CAN addresses, one entry per Base Variant —
@@ -907,9 +941,26 @@ mod tests {
     #[test]
     fn postcard_routing_table_roundtrips() {
         let mut table = RoutingTable { platform: "VW37X".into(), ..RoutingTable::default() };
-        table.addresses.insert("BV_X".into(), CanAddresses { tx: 0x7E0, rx: 0x7E8 });
+        let uds = CanAddresses { tx: 0x7E0, rx: 0x7E8, ..Default::default() };
+        let kwp = CanAddresses {
+            tx: 0x200,
+            rx: 0x201,
+            protocol: Protocol::Kwp2000Tp20,
+            tp20: Some(Tp20Addressing { dest: 0x01, setup_id: 0x200, ecu_tx_id: 0x300 }),
+        };
+        table.addresses.insert("BV_X".into(), uds);
+        table.addresses.insert("BV_KWP".into(), kwp);
         let bytes = postcard::to_stdvec(&table).unwrap();
         let back: RoutingTable = postcard::from_bytes(&bytes).unwrap();
-        assert_eq!(back.addresses["BV_X"], CanAddresses { tx: 0x7E0, rx: 0x7E8 });
+        assert_eq!(back.addresses["BV_X"], uds);
+        assert_eq!(back.addresses["BV_KWP"], kwp);
+    }
+
+    #[test]
+    fn routing_entry_without_protocol_field_defaults_to_uds() {
+        // Tables written before TP2.0 support omit `protocol`/`tp20`.
+        let addr: CanAddresses = serde_json::from_str(r#"{"tx":"0x7E0","rx":"0x7E8"}"#).unwrap();
+        assert_eq!(addr.protocol, Protocol::Uds);
+        assert_eq!(addr.tp20, None);
     }
 }

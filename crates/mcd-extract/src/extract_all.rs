@@ -11,6 +11,8 @@ use std::time::Instant;
 use rayon::prelude::*;
 use serde_json::{json, Map, Value as J};
 
+use mcd_schema::{Protocol, RoutingTable};
+
 use crate::{
     extract_basic_settings, extract_dtcs, extract_freezeframes, extract_output_tests,
     extract_patterns, extract_routing, extract_table_section, plan_base_variant,
@@ -95,11 +97,10 @@ pub fn run_extract(
     let discovered = discover_platforms(&opts.input, opts.platform.as_deref())?;
     report(ExtractPhase::DiscoveringPlatforms, discovered.len() as u64, discovered.len() as u64);
 
-    // Enumerate UDS base variants per platform first, and drop platforms that
-    // have none (legacy KWP/K-Line/OBD-CAN-ISO-only platforms — most of which
-    // also lack `PR_UDSOnCAN.pr`, so opening their projects and loading
-    // protocol layer data below would hard-fail).
-    let platforms: Vec<(String, PathBuf, Vec<String>)> = discovered
+    // Enumerate the diagnosable (UDS + KWP2000-on-TP2.0) base variants per
+    // platform, and drop platforms that have none. KWP/K-Line/OBD-CAN-ISO-only
+    // legacy platforms with neither are skipped.
+    let platforms: Vec<(String, PathBuf, Vec<(String, Protocol)>)> = discovered
         .into_iter()
         .map(|(name, dir)| bv_pool_ids(&dir).map(|ids| (name, dir, ids)))
         .collect::<std::io::Result<Vec<_>>>()
@@ -107,7 +108,7 @@ pub fn run_extract(
         .into_iter()
         .filter(|(name, _, ids)| {
             if ids.is_empty() {
-                tracing::info!("skipping non-UDS platform {name}");
+                tracing::info!("skipping platform with no diagnosable base variants: {name}");
                 false
             } else {
                 true
@@ -115,7 +116,7 @@ pub fn run_extract(
         })
         .collect();
     if platforms.is_empty() {
-        return Err("no platforms with UDS base variants under input".into());
+        return Err("no platforms with diagnosable base variants under input".into());
     }
     let plat_names: Vec<String> = platforms.iter().map(|(n, _, _)| n.clone()).collect();
 
@@ -139,11 +140,11 @@ pub fn run_extract(
         .map_err(|e| format!("load protocol layer data: {e}"))?;
     report(ExtractPhase::OpeningProjects, plat_names.len() as u64, plat_names.len() as u64);
 
-    // Flat `(platform index, base-variant pool id)` list.
-    let bv_list: Vec<(usize, String)> = platforms
+    // Flat `(platform index, base-variant pool id, protocol)` list.
+    let bv_list: Vec<(usize, String, Protocol)> = platforms
         .iter()
         .enumerate()
-        .flat_map(|(i, (_, _, ids))| ids.iter().cloned().map(move |id| (i, id)))
+        .flat_map(|(i, (_, _, ids))| ids.iter().cloned().map(move |(id, proto)| (i, id, proto)))
         .collect();
 
     fs::create_dir_all(&opts.out)
@@ -153,7 +154,7 @@ pub fn run_extract(
     let mut routing_errors: Vec<String> = Vec::new();
     let routing: Vec<(usize, RoutingEntry)> = bv_list
         .par_iter()
-        .filter_map(|(i, pool_id)| match extract_routing(&projects[*i], pool_id) {
+        .filter_map(|(i, pool_id, proto)| match extract_routing(&projects[*i], pool_id, *proto) {
             Ok(entry) => Some(Ok((*i, entry))),
             Err(e) => Some(Err(format!("{}/{pool_id}: routing: {e}", plat_names[*i]))),
         })
@@ -167,9 +168,13 @@ pub fn run_extract(
     // ── Plan — enumerate every variant job.
     report(ExtractPhase::PlanningJobs, 0, bv_list.len() as u64);
     let mut plan_errors: Vec<String> = Vec::new();
+    // Section jobs run for UDS base variants only — KWP/TP2.0 base variants are
+    // transport stubs (empty `diag_com_refs`), so they contribute routing only;
+    // the GUI sources their diagnostic catalog from the UDS sibling at runtime.
     let jobs: Vec<(usize, VariantJob)> = bv_list
         .par_iter()
-        .map(|(i, pool_id)| match plan_base_variant(&projects[*i], pool_id) {
+        .filter(|(_, _, proto)| *proto == Protocol::Uds)
+        .map(|(i, pool_id, _)| match plan_base_variant(&projects[*i], pool_id) {
             Ok(vs) => Ok(vs.into_iter().map(|v| (*i, v)).collect::<Vec<_>>()),
             Err(e) => Err(format!("{}/{pool_id}: plan: {e}", plat_names[*i])),
         })
@@ -353,21 +358,14 @@ fn write_routing(
     for (idx, entry) in routing {
         by_plat[idx].push(entry);
     }
-    let hex = |v: Option<u32>| match v {
-        Some(n) => J::String(format!("{n:#X}")),
-        None => J::Null,
-    };
     for (idx, plat) in plat_names.iter().enumerate() {
-        let mut entries = std::mem::take(&mut by_plat[idx]);
-        entries.sort_by(|a, b| a.bv_name.cmp(&b.bv_name));
-        let mut addresses = Map::new();
-        for entry in entries {
-            addresses.insert(entry.bv_name, json!({ "tx": hex(entry.tx), "rx": hex(entry.rx) }));
-        }
-        let content = json!({ "platform": plat, "addresses": addresses });
+        let entries = std::mem::take(&mut by_plat[idx]);
+        // `BTreeMap` keeps the BV order deterministic (sorted by name).
+        let addresses = entries.into_iter().map(|e| (e.bv_name, e.addresses)).collect();
+        let table = RoutingTable { platform: plat.clone(), addresses };
         let dir = out.join("Routing").join(plat);
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        fs::write(dir.join("routing.json"), serde_json::to_vec_pretty(&content)?)?;
+        fs::write(dir.join("routing.json"), serde_json::to_vec_pretty(&table)?)?;
     }
     Ok(())
 }
@@ -459,21 +457,30 @@ fn discover_platforms(
     Ok(platforms)
 }
 
-/// Enumerate the platform's base-variant pool IDs.
+/// Enumerate the platform's diagnosable base-variant pool IDs and their
+/// protocol.
 ///
-/// Filtered to UDS only — pool stems end with `UDS.bv` for UDS BVs (e.g.
-/// `0.0.0@BV_EnginContrModul1UDS.bv`); legacy protocols use distinct suffixes
-/// like `KWP2000CAN20.bv`, `KWP1281KLINE.bv`, `OBDCANISO.bv`, `KLine.bv`.
-/// The diagnostics runtime only speaks UDS, so packing the others would just
-/// bloat the ZIP with data nothing reads.
-fn bv_pool_ids(dir: &Path) -> std::io::Result<Vec<String>> {
-    let mut ids: Vec<String> = fs::read_dir(dir)?
+/// Pool stems carry the protocol as a suffix: `UDS.bv` (e.g.
+/// `0.0.0@BV_EnginContrModul1UDS.bv`) and `KWP2000CAN20.bv` (VW TP2.0). Other
+/// legacy suffixes (`KWP2000KLINE.bv`, `KWP1281KLINE.bv`, `OBDCANISO.bv`,
+/// `KLine.bv`) use transports the diagnostics runtime can't speak, so they're
+/// skipped.
+fn bv_pool_ids(dir: &Path) -> std::io::Result<Vec<(String, Protocol)>> {
+    let mut ids: Vec<(String, Protocol)> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".bv.db")))
         .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-        .filter(|stem| stem.ends_with("UDS.bv"))
+        .filter_map(|stem| {
+            if stem.ends_with("UDS.bv") {
+                Some((stem, Protocol::Uds))
+            } else if stem.ends_with("KWP2000CAN20.bv") {
+                Some((stem, Protocol::Kwp2000Tp20))
+            } else {
+                None
+            }
+        })
         .collect();
-    ids.sort();
+    ids.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(ids)
 }
 

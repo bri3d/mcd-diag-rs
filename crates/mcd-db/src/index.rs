@@ -16,7 +16,7 @@ use crate::basic_settings::{self, BasicSettingsFile};
 use crate::did_records::{self, DidRecordError};
 use crate::dtcs::{self, DtcError};
 use crate::freezeframe::{self, FreezeFrameCatalog, FreezeFrameError};
-use crate::model::{DidDef, Dtc, EcuVariantPattern};
+use crate::model::{DidDef, Dtc, EcuVariantPattern, Protocol};
 use crate::mwb::{self, Mwb, MwbError};
 use crate::output_tests::{self, OutputTestsFile};
 use crate::patterns;
@@ -43,6 +43,10 @@ pub struct Platform {
 pub struct BaseVariantIndex {
     /// `BV_EnginContrModul1UDS` etc.
     pub name: String,
+    /// Diagnostic transport. A `Kwp2000Tp20` BV is a routing-only stub paired
+    /// to its UDS sibling's data (the `*_dir`/`*_path` fields below point at the
+    /// sibling), reached over VW TP2.0 at runtime.
+    pub protocol: Protocol,
     /// The data source — cheap to clone (a path or an `Arc`).
     source: McdSource,
     /// `PIDs/<platform>/<bv>/MWB_BV_<bv>.json`, if present.
@@ -110,6 +114,7 @@ impl McdIndex {
                     bv_name.clone(),
                     BaseVariantIndex {
                         name: bv_name.clone(),
+                        protocol: Protocol::Uds,
                         source: source.clone(),
                         bv_pids_path,
                         ev_pids,
@@ -139,6 +144,31 @@ impl McdIndex {
                 );
             }
             platforms.insert(platform_name, platform);
+        }
+
+        // Pair KWP2000-on-TP2.0 base variants (routing-only stubs) with their
+        // UDS sibling's data so they're selectable and fully decodable over
+        // TP2.0. The KWP BV inherits the sibling's section paths; only its
+        // `name`/`protocol` differ. Orphans with no UDS sibling on the platform
+        // are skipped — there'd be nothing to decode.
+        for platform in platforms.values_mut() {
+            let Some(table) = crate::routing::load_routing(&source, &platform.name) else {
+                continue;
+            };
+            let paired: Vec<(String, BaseVariantIndex)> = table
+                .addresses
+                .iter()
+                .filter(|(_, addr)| addr.protocol == Protocol::Kwp2000Tp20)
+                .filter_map(|(kwp_name, _)| {
+                    let sibling = kwp_name.replace("KWP2000CAN20", "UDS");
+                    let uds = platform.base_variants.get(&sibling)?;
+                    let mut idx = uds.clone();
+                    idx.name = kwp_name.clone();
+                    idx.protocol = Protocol::Kwp2000Tp20;
+                    Some((kwp_name.clone(), idx))
+                })
+                .collect();
+            platform.base_variants.extend(paired);
         }
         Ok(McdIndex { source, platforms })
     }
@@ -351,4 +381,52 @@ fn strip_revision(short: &str) -> &str {
         }
     }
     short
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{CanAddresses, RoutingTable, Tp20Addressing};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn kwp_bv_pairs_to_uds_sibling_and_orphans_are_hidden() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        // A UDS sibling with a PIDs dir, so it is indexed with a data path.
+        let pids = root.join("PIDs/PLAT/BV_FooUDS");
+        std::fs::create_dir_all(&pids).unwrap();
+        std::fs::write(pids.join("MWB_BV_Foo.json"), "[]").unwrap();
+
+        // Routing: the UDS BV, a KWP BV with a sibling, and an orphan KWP BV.
+        let tp20 = |dest| CanAddresses {
+            tx: 0x200,
+            rx: 0x200 + u32::from(dest),
+            protocol: Protocol::Kwp2000Tp20,
+            tp20: Some(Tp20Addressing { dest, setup_id: 0x200, ecu_tx_id: 0x300 }),
+        };
+        let mut addresses = BTreeMap::new();
+        addresses.insert("BV_FooUDS".to_string(), CanAddresses { tx: 0x7E0, rx: 0x7E8, ..Default::default() });
+        addresses.insert("BV_FooKWP2000CAN20".to_string(), tp20(1));
+        addresses.insert("BV_OrphanKWP2000CAN20".to_string(), tp20(2));
+        let table = RoutingTable { platform: "PLAT".into(), addresses };
+        let rdir = root.join("Routing/PLAT");
+        std::fs::create_dir_all(&rdir).unwrap();
+        std::fs::write(rdir.join("routing.json"), serde_json::to_vec(&table).unwrap()).unwrap();
+
+        let index = McdIndex::scan(root).unwrap();
+        let plat = index.platform("PLAT").unwrap();
+
+        let uds = plat.base_variants.get("BV_FooUDS").unwrap();
+        assert_eq!(uds.protocol, Protocol::Uds);
+
+        // The KWP BV is selectable, tagged TP2.0, and inherits the sibling data.
+        let kwp = plat.base_variants.get("BV_FooKWP2000CAN20").unwrap();
+        assert_eq!(kwp.protocol, Protocol::Kwp2000Tp20);
+        assert_eq!(kwp.bv_pids_path, uds.bv_pids_path);
+
+        // The orphan (no UDS sibling) is hidden.
+        assert!(!plat.base_variants.contains_key("BV_OrphanKWP2000CAN20"));
+    }
 }

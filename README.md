@@ -38,13 +38,13 @@ Both x86 and x86-64 binaries are provided for Windows; the binary must match the
 Supported vehicles:
 
 * All VW AG vehicles which use UDS on CAN should be supported. This has been tested against VW37/AU37 (8V / 5G MQB platform - Mk7 Golf variants, 8V S3, etc.), but by and large anything from ~2015-2021 should be supported.
-* TP2.0 (some PQ platform modules, all modules on Mk5 and prior), K-Line (ancient), and DoIP and CAN-FD (very new) are not yet supported, but wouldn't be too difficult to add; to do so, we'd work with the upstream `automotive` crate.
+* TP2.0 (VW's "KWP2000 on CAN" transport, used by many PQ-platform / pre-Mk6 modules) is **experimentally supported**: the GUI talks to any TP2.0 module that exposes the UDS-compatible service set and has a UDS sibling in the MCD data. The transport codec is unit-tested, but it has **not yet been exercised against a real vehicle**, so treat it as untested. K-Line (ancient), DoIP, and CAN-FD (very new) are still not supported, but wouldn't be too difficult to add via the upstream `automotive` crate.
 * There is no notion of SFD or certificate login at this time, so a lot of functionality on most ~2022+ vehicles won't work correctly.
 
 ## Roadmap
 
 * Add support for J2534 on Linux / OSX (this sounds ridiculous, but it's a thing - there are open-source J2534 drivers for devices like OpenPort which expose the J2534 interface). This is mostly just a small patch to the `automotive` crate and a little bit of testing.
-* Add support for TP2.0. This is mostly work in the upstream `automotive` crate, and then some parsing and connection establishment logic down here in the consumer. The main blocker for me is not having a TP2.0 vehicle to test on.
+* Finish TP2.0: test it and figure out what is going on with modules with no data in the pool
 * Add support for SFD certificate exchange; we don't have a client token or the server API, but there are ways to acquire these tokens and we could support pasting one in if you come about it.
 * Generalize and port ODX re-flashing across from `mqb-flash-rs` to support reflashing modules generically from FRF/ODX.
 * Add CSV logging and graph visualizations for logging; this will likely be a standalone tool which also supports various ECU-patched RAM logging formats.

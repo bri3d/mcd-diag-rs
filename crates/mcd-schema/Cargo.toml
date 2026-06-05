@@ -1,6 +1,6 @@
 [package]
 name = "mcd-schema"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Output JSON schema for MCD diagnostic data (shared with mqb-diag-rs)"

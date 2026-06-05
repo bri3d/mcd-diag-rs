@@ -14,11 +14,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use automotive::can::{AsyncCanAdapter, Identifier};
 use automotive::isotp::{IsoTPAdapter, IsoTPConfig};
+use automotive::tp20::{Tp20Config, Tp20Transport};
 use automotive::uds::{ReportType, RoutineControlType, ServiceIdentifier, UDSClient};
 use automotive::TransportLayer;
 
 use mqb_transport::{FakeCanAdapter, Interface};
-use mcd_db::routing::CanAddresses;
+use mcd_db::routing::{CanAddresses, Protocol};
 
 use crate::message::RawDtcEntry;
 use crate::security;
@@ -258,6 +259,22 @@ async fn actor(
     init: oneshot::Sender<Result<(), String>>,
     teardown_done: oneshot::Sender<()>,
 ) {
+    match addr.protocol {
+        Protocol::Uds => actor_uds(interface, addr, rx, init).await,
+        Protocol::Kwp2000Tp20 => actor_tp20(interface, addr, rx, init).await,
+    }
+    // Both paths fully release the hardware (the awaited J2534 `PassThruClose`
+    // included) before returning; signal the next connect, parked on this.
+    let _ = teardown_done.send(());
+}
+
+/// UDS over ISO-TP — the original transport path.
+async fn actor_uds(
+    interface: Interface,
+    addr: CanAddresses,
+    rx: mpsc::Receiver<Command>,
+    init: oneshot::Sender<Result<(), String>>,
+) {
     let config = isotp_config_for_addresses(addr);
     match interface {
         Interface::Fake(path) => {
@@ -342,9 +359,82 @@ async fn actor(
             reject(init, "SocketCAN not supported by this build".into())
         }
     }
-    // The transport is fully torn down (J2534 `PassThruClose` included) —
-    // release the next connect, which is parked on this signal.
-    let _ = teardown_done.send(());
+}
+
+/// VW TP2.0 (KWP2000-on-CAN) — runs the UDS-compatible service set over a TP2.0
+/// channel. The channel always uses raw CAN, so a J2534 interface opens a CAN
+/// channel here regardless of its `native_isotp` flag.
+async fn actor_tp20(
+    interface: Interface,
+    addr: CanAddresses,
+    rx: mpsc::Receiver<Command>,
+    init: oneshot::Sender<Result<(), String>>,
+) {
+    let Some(config) = tp20_config_for_addresses(addr) else {
+        return reject(init, "TP2.0 base variant has no channel addressing".into());
+    };
+    let adapter = match build_can_adapter(&interface) {
+        Ok(a) => a,
+        Err(e) => return reject(init, e),
+    };
+    let transport = match Tp20Transport::open(adapter, config).await {
+        Ok(t) => t,
+        Err(e) => return reject(init, e.to_string()),
+    };
+    let _ = init.send(Ok(()));
+    run_loop(&transport, rx).await;
+    // Awaits the channel task — which sends the disconnect and drops the CAN
+    // adapter (the J2534 `PassThruClose` runs here) — before returning.
+    transport.shutdown().await;
+}
+
+/// Build a raw-CAN [`AsyncCanAdapter`] for `interface`; the TP2.0 channel layers
+/// on top. A J2534 interface always opens a raw CAN channel here.
+fn build_can_adapter(interface: &Interface) -> std::result::Result<AsyncCanAdapter, String> {
+    match interface {
+        Interface::Fake(path) => FakeCanAdapter::new(path.as_path())
+            .map(AsyncCanAdapter::new)
+            .map_err(|e| e.to_string()),
+        Interface::Panda => {
+            let cfg = automotive::can::bitrate::BitrateBuilder::new::<automotive::panda::Panda>()
+                .bitrate(500_000)
+                .build()
+                .map_err(|e| e.to_string())?;
+            automotive::panda::Panda::new(cfg)
+                .map(AsyncCanAdapter::new)
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(feature = "j2534")]
+        Interface::J2534 { dll, bitrate, .. } => {
+            let cfg = automotive::can::bitrate::BitrateBuilder::new::<
+                automotive::j2534::J2534CanAdapter,
+            >()
+            .bitrate(*bitrate)
+            .build()
+            .map_err(|e| e.to_string())?;
+            automotive::j2534::J2534CanAdapter::new(dll.as_deref(), cfg)
+                .map(AsyncCanAdapter::new)
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(not(feature = "j2534"))]
+        Interface::J2534 { .. } => {
+            Err("J2534 support is not enabled (rebuild with `--features j2534`)".into())
+        }
+        Interface::SocketCan(_) => Err("SocketCAN not supported by this build".into()),
+    }
+}
+
+/// Build a [`Tp20Config`] from a routing entry's TP2.0 addressing.
+fn tp20_config_for_addresses(addr: CanAddresses) -> Option<Tp20Config> {
+    let tp = addr.tp20?;
+    Some(Tp20Config {
+        bus: 0,
+        setup_id: tp.setup_id,
+        dest: tp.dest,
+        app_type: 0x01,
+        ecu_tx_id: tp.ecu_tx_id,
+        timeout: Duration::from_secs(2),
+    })
 }
 
 /// Report a transport-initialisation failure and let the actor exit.

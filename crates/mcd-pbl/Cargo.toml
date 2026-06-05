@@ -1,6 +1,6 @@
 [package]
 name = "mcd-pbl"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Native PBL .key index reader + .db zlib-stream extraction"

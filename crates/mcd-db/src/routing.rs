@@ -17,11 +17,16 @@ use crate::source::McdSource;
 // `CanAddresses` and `RoutingTable` are the on-disk schema — re-exported here
 // so the historical `crate::routing::*` / `mcd_db::*` paths keep
 // resolving; the types themselves live in the shared `mcd-schema` crate.
-pub use crate::model::{CanAddresses, RoutingTable};
+pub use crate::model::{CanAddresses, Protocol, RoutingTable};
 
 /// Hard-coded default for any BV missing from the routing table — the engine
 /// ECM addresses.  We warn when we fall back to this so the user sees it.
-pub const ECM_DEFAULTS: CanAddresses = CanAddresses { tx: 0x7E0, rx: 0x7E8 };
+pub const ECM_DEFAULTS: CanAddresses = CanAddresses {
+    tx: 0x7E0,
+    rx: 0x7E8,
+    protocol: Protocol::Uds,
+    tp20: None,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RoutingError {
@@ -39,6 +44,19 @@ pub fn routing_json_path(mcd_root: &Path, platform: &str) -> PathBuf {
         .join("Routing")
         .join(platform)
         .join("routing.json")
+}
+
+/// Load a platform's routing table from a data source (loose dir or packed
+/// ZIP), preferring the binary form. `None` if absent or unparseable.
+pub fn load_routing(source: &McdSource, platform: &str) -> Option<RoutingTable> {
+    let rel = [
+        format!("Routing/{platform}/routing.{POSTCARD_EXT}"),
+        format!("Routing/{platform}/routing.json"),
+    ]
+    .into_iter()
+    .find(|r| source.file_exists(r))?;
+    let bytes = source.read(&rel).ok()?;
+    decode::<RoutingTable>(&bytes, &rel).ok()
 }
 
 /// Load a [`RoutingTable`] from a `routing.*` file (JSON or postcard).
@@ -154,12 +172,12 @@ mod tests {
         };
         table
             .addresses
-            .insert("BV_Foo".into(), CanAddresses { tx: 0x7E0, rx: 0x7E8 });
+            .insert("BV_Foo".into(), CanAddresses { tx: 0x7E0, rx: 0x7E8, ..Default::default() });
         let json = serde_json::to_string_pretty(&table).unwrap();
         // CAN IDs serialise as readable hex strings.
         assert!(json.contains("\"0x7E0\""), "expected hex string in {json}");
         let back: RoutingTable = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.addresses["BV_Foo"], CanAddresses { tx: 0x7E0, rx: 0x7E8 });
+        assert_eq!(back.addresses["BV_Foo"], CanAddresses { tx: 0x7E0, rx: 0x7E8, ..Default::default() });
     }
 
     #[test]
@@ -171,7 +189,7 @@ mod tests {
             platform: "X".into(),
             addresses: BTreeMap::from([(
                 "BV_Foo".to_string(),
-                CanAddresses { tx: 0x713, rx: 0x77D },
+                CanAddresses { tx: 0x713, rx: 0x77D, ..Default::default() },
             )]),
         };
         std::fs::write(
@@ -184,7 +202,7 @@ mod tests {
         let source = McdSource::dir(tmp.path());
         assert_eq!(
             cache.get(&source, "X", "BV_Foo"),
-            CanAddresses { tx: 0x713, rx: 0x77D }
+            CanAddresses { tx: 0x713, rx: 0x77D, ..Default::default() }
         );
         // A BV absent from the table falls back to the ECM defaults.
         assert_eq!(cache.get(&source, "X", "BV_Missing"), ECM_DEFAULTS);

@@ -62,10 +62,15 @@ impl VariantJob {
     }
 }
 
-/// Load the protocol layer-data objects, in order of decreasing relevance.
+/// Load the UDS protocol layer-data objects, in order of decreasing relevance.
+///
+/// KWP/TP2.0 base variants are transport stubs needing no protocol layer data,
+/// so a legacy platform without `PR_UDSOnCAN.pr` gets an empty stack — it has
+/// no UDS section jobs to resolve anyway.
 pub fn protocol_layer_data(project: &Project) -> Result<Vec<Value>> {
-    let uds = project.load_object_by_id("0.0.0@PR_UDSOnCAN.pr", LAYER_DATA)?;
-    let obd = project.load_object_by_id("0.0.0@PR_OBDOnCAN.pr", LAYER_DATA)?;
+    let Ok(uds) = project.load_object_by_id("0.0.0@PR_UDSOnCAN.pr", LAYER_DATA) else {
+        return Ok(Vec::new());
+    };
     let mut list = Vec::new();
     for parent in req(&uds, "parent_layers_vector")?.as_list().unwrap_or(&[]) {
         if let Some(pool_id) = parent.as_str() {
@@ -73,7 +78,9 @@ pub fn protocol_layer_data(project: &Project) -> Result<Vec<Value>> {
         }
     }
     list.push(uds);
-    list.push(obd);
+    if let Ok(obd) = project.load_object_by_id("0.0.0@PR_OBDOnCAN.pr", LAYER_DATA) {
+        list.push(obd);
+    }
     Ok(list)
 }
 

@@ -350,9 +350,8 @@ checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
 
 [[package]]
 name = "automotive"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5331e05c13ad78f72b1a0401c5918a6ada16b9e8365daa95b6abbdc3d06d1750"
+version = "0.4.1"
+source = "git+https://github.com/bri3d/automotive?branch=tp20#f60df18238e6c927c9743603b6c43e536f893f03"
 dependencies = [
  "async-stream",
  "bstr",
@@ -1990,7 +1989,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2008,7 +2007,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "mcd-schema",
@@ -2027,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-diag-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "automotive",
@@ -2044,7 +2043,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-extract"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "csv",
  "mcd-objects",
@@ -2060,7 +2059,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-objects"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mcd-pbl",
  "mcd-strings",
@@ -2069,7 +2068,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-pack-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "iced",
@@ -2086,7 +2085,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-pbl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "thiserror 2.0.18",
@@ -2094,7 +2093,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "postcard",
  "serde",
@@ -2103,7 +2102,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-strings"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "thiserror 2.0.18",
