@@ -27,18 +27,22 @@ I cannot assist you in finding MCD Projects files; while they are likely protect
 
 Once this process is complete, run `mcd-diag-gui`, select the produced ZIP file (it will auto-select if you place it in the same directory), a CAN interface, a Project, and a control module, and hit Connect!
 
+Connecting to the Gateway also gets you an Installation List tab, which reads the gateway's node tables and lists what control modules the car thinks is installed.
+
 Supported interfaces:
 
 * Panda
 * J2534 on Windows
 * SocketCAN on Linux
+* DoIP (Diagnostics over IP) over Ethernet
 
 Both x86 and x86-64 binaries are provided for Windows; the binary must match the compile type of your J2534 DLL (most legacy devices are x86, many newer devices are x86-64). The application itself should guie you through this process.
 
 Supported vehicles:
 
 * All VW AG vehicles which use UDS on CAN should be supported. This has been tested against VW37/AU37 (8V / 5G MQB platform - Mk7 Golf variants, 8V S3, etc.), but by and large anything from ~2015-2021 should be supported.
-* TP2.0 (VW's "KWP2000 on CAN" transport, used by many PQ-platform / pre-Mk6 modules) is **experimentally supported**: the GUI talks to any TP2.0 module that exposes the UDS-compatible service set and has a UDS sibling in the MCD data. The transport codec is unit-tested, but it has **not yet been exercised against a real vehicle**, so treat it as untested. K-Line (ancient), DoIP, and CAN-FD (very new) are still not supported, but wouldn't be too difficult to add via the upstream `automotive` crate.
+* TP2.0 (VW's "KWP2000 on CAN" transport, used by many PQ-platform / pre-Mk6 modules) is **experimentally supported**: the GUI talks to any TP2.0 module that exposes the UDS-compatible service set and has a UDS sibling in the MCD data. K-Line (ancient) and CAN-FD (very new) are still not supported, but wouldn't be too difficult to add via the upstream `automotive` crate.
+* DoIP (Diagnostics over IP, ISO 13400-2) is also **experimentally supported**.
 * There is no notion of SFD or certificate login at this time, so a lot of functionality on most ~2022+ vehicles won't work correctly.
 
 ## Roadmap

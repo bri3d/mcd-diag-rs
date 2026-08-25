@@ -120,6 +120,32 @@ fn setup_panel(state: &State) -> Element<'_, Message> {
                     .width(Length::Fixed(300.0)),
             );
         }
+        InterfaceKind::DoIp => {
+            iface_row = iface_row.push(text("Host:"));
+            iface_row = iface_row.push(
+                text_input("169.254.x.x[:port]", &state.doip_host)
+                    .on_input(Message::DoIpHostChanged)
+                    .width(Length::Fixed(200.0)),
+            );
+            let scan = button(if state.doip_scanning { "Scanning…" } else { "Scan" })
+                .on_press_maybe((!state.doip_scanning).then_some(Message::DiscoverDoIp));
+            iface_row = iface_row.push(scan);
+            if !state.doip_entities.is_empty() {
+                let selected = state
+                    .doip_entities
+                    .iter()
+                    .find(|e| e.host == state.doip_host.trim())
+                    .cloned();
+                iface_row = iface_row.push(
+                    pick_list(
+                        state.doip_entities.as_slice(),
+                        selected,
+                        Message::DoIpEntityChosen,
+                    )
+                    .width(Length::Fixed(320.0)),
+                );
+            }
+        }
         InterfaceKind::Fake => {
             iface_row = iface_row.push(text("Fixture:"));
             iface_row = iface_row.push(
@@ -156,13 +182,18 @@ fn setup_panel(state: &State) -> Element<'_, Message> {
 // ─── Tab bar ────────────────────────────────────────────────────────────────
 
 fn tabs(state: &State) -> Element<'_, Message> {
-    let tab_buttons = Tab::ALL.iter().fold(row![].spacing(4), |r, &t| {
-        let mut btn = button(text(t.label()));
-        if state.tab != t {
-            btn = btn.on_press(Message::TabChanged(t));
-        }
-        r.push(btn)
-    });
+    // A tab the connected module has nothing for is left out entirely — the
+    // Installation List is gateway-only.
+    let tab_buttons = Tab::ALL
+        .iter()
+        .filter(|t| state.tab_available(**t))
+        .fold(row![].spacing(4), |r, &t| {
+            let mut btn = button(text(t.label()));
+            if state.tab != t {
+                btn = btn.on_press(Message::TabChanged(t));
+            }
+            r.push(btn)
+        });
     let body: Element<'_, Message> = match state.tab {
         Tab::Identification => crate::tabs::identification::view(state),
         Tab::Dids => crate::tabs::dids::view(state),
@@ -171,6 +202,7 @@ fn tabs(state: &State) -> Element<'_, Message> {
         Tab::Coding => crate::tabs::records::view(state, RecordKind::Coding),
         Tab::BasicSettings => crate::tabs::basic_settings::view(state),
         Tab::OutputTests => crate::tabs::output_tests::view(state),
+        Tab::InstallationList => crate::tabs::installation::view(state),
     };
     column![tab_buttons, body].spacing(8).into()
 }

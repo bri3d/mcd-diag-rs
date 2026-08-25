@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.88"
 license = "BSD-3-Clause"
@@ -45,17 +45,15 @@ rayon       = "1"
 csv         = "1"
 mimalloc    = "0.1"
 
-# VW TP2.0 support lives on the bri3d/automotive `tp20` branch until it is
-# upstreamed. Patch crates-io so the direct dependency and the transitive one
-# pulled in by mqb-transport both resolve to the same forked crate (otherwise
-# the `TransportLayer` trait would not unify across them).
+# VW TP2.0 and DoIP support live on the bri3d/automotive `doip` branch (which
+# builds on `tp20`) until upstreamed. Patch crates-io so the direct dependency
+# and the transitive one pulled in by mqb-transport both resolve to the same
+# forked crate (otherwise the `TransportLayer` trait would not unify).
+#
+# To develop against a local automotive checkout, swap the git ref for:
+#   automotive = { path = "../automotive" }
 [patch.crates-io]
-automotive = { git = "https://github.com/bri3d/automotive", branch = "tp20" }
-
-# For local development against an unpushed mqb-flash-rs checkout, uncomment:
-# [patch."https://github.com/bri3d/mqb-flash-rs"]
-# mqb-transport = { path = "../mqb-flash-rs/crates/mqb-transport" }
-# mqb-modules   = { path = "../mqb-flash-rs/crates/mqb-modules" }
+automotive = { git = "https://github.com/bri3d/automotive", branch = "doip" }
 
 [profile.release]
 opt-level = 3

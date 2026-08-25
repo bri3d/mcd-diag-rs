@@ -111,10 +111,17 @@ fn ecu_variant_layer_data(project: &Project, ev_reference: &Value) -> Result<Val
         .ok_or_else(|| perr("ecu.location_refs is not a list"))?;
     let first = location_refs.first().ok_or_else(|| perr("ecu.location_refs is empty"))?;
     let access_key = req(req(first, "reference")?, "access_key")?;
-    let layer_data_object_id = field(access_key, "layer_data_object_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| perr("access_key has no layer_data_object_id"))?;
-    project.load_object_by_id(pool_id, layer_data_object_id)
+    if let Some(layer_data_object_id) =
+        field(access_key, "layer_data_object_id").and_then(Value::as_str)
+    {
+        return project.load_object_by_id(pool_id, layer_data_object_id);
+    }
+    // Newer projects (VW25X, VW416CSPA, VW53X …) keep each ECU variant in its
+    // own `EV_*.ev` pool instead of inside the base variant's `.bv` pool. The
+    // access key then names that pool rather than an object within this one,
+    // and the variant's layer data is the pool's own `LAYER_DATA` object.
+    let ev_pool_id = field(access_key, "pool_id").and_then(Value::as_str).unwrap_or(pool_id);
+    project.load_object_by_id(ev_pool_id, LAYER_DATA)
 }
 
 /// Plan every variant job for one base variant pool — the base variant first,

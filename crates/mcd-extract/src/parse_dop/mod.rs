@@ -454,8 +454,16 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
         if coded == "A_FLOAT64" && bl != 64 {
             return Err(perr("BIT-LENGTH for A_FLOAT64 must be 64"));
         }
+        // ODX requires a whole number of characters here, but VW ships leaves
+        // that do not comply — `DOP_ASCLL105BI` (105 bits) on the OCU, whose
+        // very name says the length is deliberate. Rejecting it would drop the
+        // ECU variant's entire section, so record the violation and keep going;
+        // the consumer reads `bit_length / 8` bytes and ignores the remainder.
         if matches!(coded.as_str(), "A_ASCIISTRING" | "A_UTF8STRING") && bl % 8 != 0 {
-            return Err(perr(format!("BIT-LENGTH for {coded} must be a multiple of 8")));
+            out.insert(
+                "#error".into(),
+                J::String(format!("BIT-LENGTH for {coded} must be a multiple of 8, not {bl}")),
+            );
         }
         if coded == "A_UNICODE2STRING" && bl % 16 != 0 {
             return Err(perr("BIT-LENGTH for A_UNICODE2STRING must be a multiple of 16"));

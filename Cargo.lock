@@ -26,12 +26,12 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aes"
-version = "0.8.4"
+version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
+checksum = "f8eb277bec05f56a0e0591f155a484cbd0f4f07ff2905051a48c72f004f7ed58"
 dependencies = [
- "cfg-if",
  "cipher",
+ "cpubits",
  "cpufeatures",
 ]
 
@@ -351,7 +351,7 @@ checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
 [[package]]
 name = "automotive"
 version = "0.4.1"
-source = "git+https://github.com/bri3d/automotive?branch=tp20#f60df18238e6c927c9743603b6c43e536f893f03"
+source = "git+https://github.com/bri3d/automotive?branch=doip#0eb74d6fd4ada54cd50c38163c4fa76011026c98"
 dependencies = [
  "async-stream",
  "bstr",
@@ -402,11 +402,11 @@ checksum = "0d8c1fef690941d3e7788d328517591fecc684c084084702d6ff1641e993699a"
 
 [[package]]
 name = "block-padding"
-version = "0.3.3"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8894febbff9f758034a5b8e12d87918f56dfc64a8e1fe757d65e29041538d93"
+checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
 dependencies = [
- "generic-array",
+ "hybrid-array",
 ]
 
 [[package]]
@@ -536,9 +536,9 @@ dependencies = [
 
 [[package]]
 name = "cbc"
-version = "0.1.2"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26b52a9543ae338f279b96b0b9fed9c8093744685043739079ce85cd58f289a6"
+checksum = "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896"
 dependencies = [
  "cipher",
 ]
@@ -569,9 +569,9 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 
 [[package]]
 name = "cipher"
-version = "0.4.4"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
+checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
 dependencies = [
  "crypto-common",
  "inout",
@@ -808,10 +808,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "cpufeatures"
-version = "0.2.17"
+name = "cpubits"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
+checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
+
+[[package]]
+name = "cpufeatures"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b2a41393f66f16b0823bb79094d54ac5fbd34ab292ddafb9a0456ac9f87d201"
 dependencies = [
  "libc",
 ]
@@ -871,12 +877,11 @@ dependencies = [
 
 [[package]]
 name = "crypto-common"
-version = "0.1.7"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
+checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
- "generic-array",
- "typenum",
+ "hybrid-array",
 ]
 
 [[package]]
@@ -1287,16 +1292,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "generic-array"
-version = "0.14.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
-dependencies = [
- "typenum",
- "version_check",
-]
-
-[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1502,6 +1497,15 @@ name = "hexf-parse"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
+
+[[package]]
+name = "hybrid-array"
+version = "0.4.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "707114b52a152fa7bdb290cd7cd5912d9467273b6d74e21b8d81aca1f8533f6b"
+dependencies = [
+ "typenum",
+]
 
 [[package]]
 name = "iced"
@@ -1721,12 +1725,12 @@ dependencies = [
 
 [[package]]
 name = "inout"
-version = "0.1.4"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
+checksum = "4250ce6452e92010fdf7268ccc5d14faa80bb12fc741938534c58f16804e03c7"
 dependencies = [
  "block-padding",
- "generic-array",
+ "hybrid-array",
 ]
 
 [[package]]
@@ -1989,7 +1993,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2007,7 +2011,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-db"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "mcd-schema",
@@ -2026,7 +2030,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-diag-gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "automotive",
@@ -2043,7 +2047,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-extract"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "csv",
  "mcd-objects",
@@ -2059,7 +2063,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-objects"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "mcd-pbl",
  "mcd-strings",
@@ -2068,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-pack-gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "iced",
@@ -2085,7 +2089,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-pbl"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "thiserror 2.0.18",
@@ -2093,7 +2097,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-schema"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "postcard",
  "serde",
@@ -2102,7 +2106,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-strings"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "thiserror 2.0.18",
@@ -2180,7 +2184,7 @@ dependencies = [
 [[package]]
 name = "mqb-isotp"
 version = "0.1.0"
-source = "git+https://github.com/bri3d/mqb-flash-rs#e9baa2ae83930577e9cb37fedc5a839c8502d888"
+source = "git+https://github.com/bri3d/mqb-flash-rs#1cc4a33210216ea75c27b549158946ab4a99ae4c"
 dependencies = [
  "automotive",
 ]
@@ -2188,21 +2192,22 @@ dependencies = [
 [[package]]
 name = "mqb-modules"
 version = "0.1.0"
-source = "git+https://github.com/bri3d/mqb-flash-rs#e9baa2ae83930577e9cb37fedc5a839c8502d888"
+source = "git+https://github.com/bri3d/mqb-flash-rs#1cc4a33210216ea75c27b549158946ab4a99ae4c"
 dependencies = [
  "aes",
  "cbc",
  "cipher",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "mqb-transport"
 version = "0.1.0"
-source = "git+https://github.com/bri3d/mqb-flash-rs#e9baa2ae83930577e9cb37fedc5a839c8502d888"
+source = "git+https://github.com/bri3d/mqb-flash-rs#1cc4a33210216ea75c27b549158946ab4a99ae4c"
 dependencies = [
  "automotive",
  "mqb-isotp",
+ "thiserror 2.0.18",
  "tracing",
 ]
 

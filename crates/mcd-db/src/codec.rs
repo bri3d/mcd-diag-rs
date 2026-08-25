@@ -1,5 +1,5 @@
 //! DOP decoder: turn a raw UDS response payload into a structured set of
-//! `(parameter long_name, decoded value)` rows according to a [`DidDef`].
+//! `(parameter display name, decoded value)` rows according to a [`DidDef`].
 //!
 //! The decoder is intentionally tolerant — diagnostic database entries
 //! occasionally contain quirks (bit_position only inside a byte_position,
@@ -146,7 +146,9 @@ fn decode_parameter(
     path_prefix: &str,
     out: &mut Vec<DecodedRow>,
 ) {
-    let name = param.long_name.clone().unwrap_or_default();
+    // The ODIS name when the extract resolved one; the MCD engineering
+    // `long_name` otherwise (see `Parameter::display_name`).
+    let name = param.display_name().unwrap_or_default().to_string();
     let path = if path_prefix.is_empty() {
         name.clone()
     } else {
@@ -445,7 +447,7 @@ fn apply_compu(dop: &LeafDop, signed: i64, raw: u64) -> DecodedValue {
             // Match exact / range lookups.
             for scale in &dop.compu_scales {
                 if scale_matches(scale, signed) {
-                    let label = scale.long_name.clone().unwrap_or_default();
+                    let label = scale.display_name().unwrap_or_default().to_string();
                     return DecodedValue::Enum { code: signed, label };
                 }
             }

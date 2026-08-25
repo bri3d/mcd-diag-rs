@@ -33,6 +33,7 @@ pub mod did_records;
 pub mod adapts;
 pub mod coding;
 pub mod freezeframe;
+pub mod installation;
 
 /// Runtime ZIP builder — shared by the `pack-data` binary and the packager GUI.
 /// Gated by `tools` because it pulls in `rayon` and `zip` writer machinery.
@@ -46,3 +47,4 @@ pub use model::*;
 pub use routing::{CanAddresses, RoutingCache, RoutingTable};
 pub use basic_settings::{BasicSettingsFile, Routine};
 pub use output_tests::{OutputTest, OutputTestsFile};
+pub use installation::{InstallationCatalog, InstallationRow, NodeResolver};

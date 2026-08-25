@@ -51,6 +51,38 @@ impl Project {
         &self.strings
     }
 
+    /// Every pool id in the project directory, unordered.
+    pub fn pool_ids(&self) -> impl Iterator<Item = &str> {
+        self.pools.keys().map(String::as_str)
+    }
+
+    /// Load and parse **every** object of one pool.
+    ///
+    /// Object-by-name lookup ([`Project::load_object_by_id`]) is the normal
+    /// path; this exists for pools whose contents are not addressable by a
+    /// known name — the vehicle-information pool, whose logical links carry
+    /// generated `object_XXXXXXXX` ids. Only use it on small pools: it
+    /// decompresses and parses the lot. Objects that fail to parse are
+    /// skipped rather than failing the pool.
+    pub fn load_pool_objects(&self, pool_id: &str) -> Result<Vec<Value>> {
+        let pool = self.pool(pool_id)?;
+        let mut out = Vec::with_capacity(pool.len());
+        for (hash, bytes) in pool.objects() {
+            let bytes = match bytes {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::debug!("{pool_id}: object {hash:08X} decompress failed: {e}");
+                    continue;
+                }
+            };
+            match mcd_objects::load_object(&bytes, &self.strings) {
+                Ok(v) => out.push(v),
+                Err(e) => tracing::debug!("{pool_id}: object {hash:08X} parse failed: {e}"),
+            }
+        }
+        Ok(out)
+    }
+
     fn pool(&self, pool_id: &str) -> Result<&Pool> {
         self.pools
             .get(pool_id)

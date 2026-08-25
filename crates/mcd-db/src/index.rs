@@ -405,12 +405,13 @@ mod tests {
             rx: 0x200 + u32::from(dest),
             protocol: Protocol::Kwp2000Tp20,
             tp20: Some(Tp20Addressing { dest, setup_id: 0x200, ecu_tx_id: 0x300 }),
+            doip: None,
         };
         let mut addresses = BTreeMap::new();
         addresses.insert("BV_FooUDS".to_string(), CanAddresses { tx: 0x7E0, rx: 0x7E8, ..Default::default() });
         addresses.insert("BV_FooKWP2000CAN20".to_string(), tp20(1));
         addresses.insert("BV_OrphanKWP2000CAN20".to_string(), tp20(2));
-        let table = RoutingTable { platform: "PLAT".into(), addresses };
+        let table = RoutingTable { platform: "PLAT".into(), addresses, ..Default::default() };
         let rdir = root.join("Routing/PLAT");
         std::fs::create_dir_all(&rdir).unwrap();
         std::fs::write(rdir.join("routing.json"), serde_json::to_vec(&table).unwrap()).unwrap();

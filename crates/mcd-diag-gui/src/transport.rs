@@ -13,6 +13,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 use automotive::can::{AsyncCanAdapter, Identifier};
+use automotive::doip::{DoIpConfig, DoIpTransport};
 use automotive::isotp::{IsoTPAdapter, IsoTPConfig};
 use automotive::tp20::{Tp20Config, Tp20Transport};
 use automotive::uds::{ReportType, RoutineControlType, ServiceIdentifier, UDSClient};
@@ -28,6 +29,13 @@ use crate::security;
 /// headroom for the 200 ms routine poll plus the odd interactive read.
 const COMMAND_BUFFER: usize = 16;
 
+/// DoIP response window. Wider than the 2 s CAN default: an Ethernet ECU
+/// answers a routine or a long record read over the same socket, and a
+/// short window would cut a slow module off mid-answer.
+const DOIP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to listen for vehicle announcements after the broadcast request.
+const DOIP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Resolves once the actor has finished bringing the transport up: `Ok(())`
 /// when the hardware is live, `Err(reason)` when initialisation failed.
 pub type InitWaiter = oneshot::Receiver<Result<(), String>>;
@@ -41,6 +49,11 @@ pub enum Command {
     ReadDid {
         did: u16,
         reply: oneshot::Sender<Result<Vec<u8>, String>>,
+    },
+    /// Read several Data Identifiers in one session (UDS 0x22).
+    ReadDids {
+        dids: Vec<u16>,
+        reply: oneshot::Sender<Result<BTreeMap<u16, Vec<u8>>, String>>,
     },
     /// Read all stored DTCs (UDS 0x19 0x02 0xFF).
     ReadDtcs(oneshot::Sender<Result<Vec<RawDtcEntry>, String>>),
@@ -129,6 +142,15 @@ impl SessionHandle {
 
     pub async fn read_did(&self, did: u16) -> Result<Vec<u8>, String> {
         self.dispatch(|reply| Command::ReadDid { did, reply }).await?
+    }
+
+    /// Read several DIDs inside one diagnostic session.
+    ///
+    /// A DID the ECU refuses is left out of the map rather than failing the
+    /// batch — the gateway installation list is a set of related tables, and
+    /// a variant that omits one of them should still render the rest.
+    pub async fn read_dids(&self, dids: Vec<u16>) -> Result<BTreeMap<u16, Vec<u8>>, String> {
+        self.dispatch(|reply| Command::ReadDids { dids, reply }).await?
     }
 
     pub async fn read_dtcs(&self) -> Result<Vec<RawDtcEntry>, String> {
@@ -259,9 +281,12 @@ async fn actor(
     init: oneshot::Sender<Result<(), String>>,
     teardown_done: oneshot::Sender<()>,
 ) {
-    match addr.protocol {
-        Protocol::Uds => actor_uds(interface, addr, rx, init).await,
-        Protocol::Kwp2000Tp20 => actor_tp20(interface, addr, rx, init).await,
+    // DoIP is chosen by the interface, not by the base variant's protocol tag:
+    // an Ethernet ECU is the same UDS base variant reached another way.
+    match (&interface, addr.protocol) {
+        (Interface::DoIp { .. }, _) => actor_doip(interface, addr, rx, init).await,
+        (_, Protocol::Uds) => actor_uds(interface, addr, rx, init).await,
+        (_, Protocol::Kwp2000Tp20) => actor_tp20(interface, addr, rx, init).await,
     }
     // Both paths fully release the hardware (the awaited J2534 `PassThruClose`
     // included) before returning; signal the next connect, parked on this.
@@ -358,6 +383,8 @@ async fn actor_uds(
         Interface::SocketCan(_) => {
             reject(init, "SocketCAN not supported by this build".into())
         }
+        // Routed to `actor_doip` by `actor`; here only for exhaustiveness.
+        Interface::DoIp { .. } => reject(init, "DoIP is not an ISO-TP interface".into()),
     }
 }
 
@@ -386,6 +413,56 @@ async fn actor_tp20(
     // Awaits the channel task — which sends the disconnect and drops the CAN
     // adapter (the J2534 `PassThruClose` runs here) — before returning.
     transport.shutdown().await;
+}
+
+/// UDS over DoIP — no CAN bus involved. The entity routes to the ECU's logical
+/// address, which comes from the base variant's `CP_DoIPLogicalEcuAddress`.
+async fn actor_doip(
+    interface: Interface,
+    addr: CanAddresses,
+    rx: mpsc::Receiver<Command>,
+    init: oneshot::Sender<Result<(), String>>,
+) {
+    let Interface::DoIp { host, port } = interface else {
+        return reject(init, "not a DoIP interface".into());
+    };
+    let Some(doip) = addr.doip else {
+        return reject(
+            init,
+            "this base variant has no DoIP logical address — its platform has no Ethernet \
+             diagnostic stack, or the routing table predates DoIP extraction (re-run \
+             `just package-data`)"
+                .into(),
+        );
+    };
+    let config = DoIpConfig {
+        port,
+        tester_address: doip.tester_address,
+        timeout: DOIP_TIMEOUT,
+        ..DoIpConfig::new(host, doip.ecu_address)
+    };
+    let transport = match DoIpTransport::open(config).await {
+        Ok(t) => t,
+        Err(e) => return reject(init, e.to_string()),
+    };
+    let _ = init.send(Ok(()));
+    run_loop(&transport, rx).await;
+    transport.shutdown().await;
+}
+
+/// Broadcast a DoIP vehicle identification request and report what answers.
+pub async fn discover_doip() -> Result<Vec<crate::state::DoIpEntity>, String> {
+    let found = automotive::doip::discover(DOIP_DISCOVERY_TIMEOUT)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(found
+        .into_iter()
+        .map(|a| crate::state::DoIpEntity {
+            host: a.source.ip().to_string(),
+            vin: a.vin,
+            logical_address: a.logical_address,
+        })
+        .collect())
 }
 
 /// Build a raw-CAN [`AsyncCanAdapter`] for `interface`; the TP2.0 channel layers
@@ -421,6 +498,9 @@ fn build_can_adapter(interface: &Interface) -> std::result::Result<AsyncCanAdapt
             Err("J2534 support is not enabled (rebuild with `--features j2534`)".into())
         }
         Interface::SocketCan(_) => Err("SocketCAN not supported by this build".into()),
+        Interface::DoIp { .. } => {
+            Err("TP2.0 needs a CAN bus; DoIP has none — pick a CAN interface".into())
+        }
     }
 }
 
@@ -455,6 +535,9 @@ async fn run_loop<T: TransportLayer>(transport: &T, mut rx: mpsc::Receiver<Comma
             }
             Command::ReadDid { did, reply } => {
                 let _ = reply.send(uds_read_did(transport, did).await);
+            }
+            Command::ReadDids { dids, reply } => {
+                let _ = reply.send(uds_read_dids(transport, &dids).await);
             }
             Command::ReadDtcs(reply) => {
                 let _ = reply.send(uds_read_dtcs(transport).await);
@@ -560,6 +643,28 @@ async fn uds_read_did<T: TransportLayer>(transport: &T, did: u16) -> Result<Vec<
     uds.read_data_by_identifier(did)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Read a batch of DIDs in one session. Per-DID failures are logged and
+/// dropped; only failing to open the session fails the whole call.
+async fn uds_read_dids<T: TransportLayer>(
+    transport: &T,
+    dids: &[u16],
+) -> Result<BTreeMap<u16, Vec<u8>>, String> {
+    let uds = UDSClient::new(transport);
+    uds.diagnostic_session_control(0x03)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut out = BTreeMap::new();
+    for &did in dids {
+        match uds.read_data_by_identifier(did).await {
+            Ok(bytes) => {
+                out.insert(did, bytes);
+            }
+            Err(e) => tracing::debug!("DID 0x{did:04X} skipped: {e}"),
+        }
+    }
+    Ok(out)
 }
 
 async fn uds_read_dtcs<T: TransportLayer>(transport: &T) -> Result<Vec<RawDtcEntry>, String> {

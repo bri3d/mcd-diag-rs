@@ -11,13 +11,14 @@ use std::time::Instant;
 use rayon::prelude::*;
 use serde_json::{json, Map, Value as J};
 
-use mcd_schema::{Protocol, RoutingTable};
+use mcd_schema::{LogicalLink, Protocol, RoutingTable};
 
 use crate::{
-    extract_basic_settings, extract_dtcs, extract_freezeframes, extract_output_tests,
-    extract_patterns, extract_routing, extract_table_section, plan_base_variant,
-    protocol_layer_data, Project, RoutingEntry, SectionFile, Translations, VariantJob,
-    ADAPTATIONS, CODING, MWB,
+    apply_translated_names, extract_basic_settings, extract_dtcs, extract_freezeframes,
+    extract_doip_tester, extract_logical_links, extract_output_tests, extract_patterns,
+    extract_routing,
+    extract_table_section, plan_base_variant, protocol_layer_data, Project, RoutingEntry,
+    SectionFile, Translations, VariantJob, ADAPTATIONS, CODING, MWB,
 };
 
 /// Section directories in the order they appear in the run report / `index.json`.
@@ -152,17 +153,36 @@ pub fn run_extract(
 
     // ── Routing — per BV, aggregated to one routing.json per platform.
     let mut routing_errors: Vec<String> = Vec::new();
+    // Platform-wide, so read once rather than per base variant.
+    let doip_testers: Vec<Option<u16>> = projects.par_iter().map(extract_doip_tester).collect();
     let routing: Vec<(usize, RoutingEntry)> = bv_list
         .par_iter()
-        .filter_map(|(i, pool_id, proto)| match extract_routing(&projects[*i], pool_id, *proto) {
-            Ok(entry) => Some(Ok((*i, entry))),
-            Err(e) => Some(Err(format!("{}/{pool_id}: routing: {e}", plat_names[*i]))),
+        .filter_map(|(i, pool_id, proto)| {
+            match extract_routing(&projects[*i], pool_id, *proto, doip_testers[*i]) {
+                Ok(entry) => Some(Ok((*i, entry))),
+                Err(e) => Some(Err(format!("{}/{pool_id}: routing: {e}", plat_names[*i]))),
+            }
         })
         .collect::<Vec<_>>()
         .into_iter()
         .filter_map(|r| r.map_err(|e| routing_errors.push(e)).ok())
         .collect();
-    write_routing(&opts.out, &plat_names, routing)
+    // Logical links are per platform, not per BV — the join key from a gateway
+    // installation-list node to a base variant (see the `Routing/` docs).
+    let links: Vec<BTreeMap<String, LogicalLink>> = projects
+        .par_iter()
+        .map(|p| extract_logical_links(p, &translations))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            r.unwrap_or_else(|e| {
+                routing_errors.push(format!("{}: logical links: {e}", plat_names[i]));
+                BTreeMap::new()
+            })
+        })
+        .collect();
+    write_routing(&opts.out, &plat_names, routing, links)
         .map_err(|e| format!("write routing.json: {e}"))?;
 
     // ── Plan — enumerate every variant job.
@@ -314,6 +334,12 @@ fn extract_one_job(
         Err(e) => errors.push(format!("{plat}/{}/DTCs: {e}", job.variant_name)),
     }
 
+    // Stamp `translated_name` beside every `long_name_id` in one pass, so
+    // consumers see ODIS names instead of MCD engineering identifiers.
+    for (_, file) in &mut produced {
+        apply_translated_names(&mut file.content, translations);
+    }
+
     let mut files: Vec<(String, String)> = Vec::with_capacity(produced.len());
     for (dir, file) in &produced {
         let rel = format!("{dir}/{plat}/{}/{}.json", job.bv_name, file.name);
@@ -353,6 +379,7 @@ fn write_routing(
     out: &Path,
     plat_names: &[String],
     routing: Vec<(usize, RoutingEntry)>,
+    mut links: Vec<BTreeMap<String, LogicalLink>>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut by_plat: Vec<Vec<RoutingEntry>> = (0..plat_names.len()).map(|_| Vec::new()).collect();
     for (idx, entry) in routing {
@@ -362,7 +389,8 @@ fn write_routing(
         let entries = std::mem::take(&mut by_plat[idx]);
         // `BTreeMap` keeps the BV order deterministic (sorted by name).
         let addresses = entries.into_iter().map(|e| (e.bv_name, e.addresses)).collect();
-        let table = RoutingTable { platform: plat.clone(), addresses };
+        let links = std::mem::take(&mut links[idx]);
+        let table = RoutingTable { platform: plat.clone(), addresses, links };
         let dir = out.join("Routing").join(plat);
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         fs::write(dir.join("routing.json"), serde_json::to_vec_pretty(&table)?)?;

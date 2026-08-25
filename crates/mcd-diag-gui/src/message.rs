@@ -9,11 +9,12 @@ use iced::widget::pane_grid;
 use mcd_db::basic_settings::BasicSettingsFile;
 use mcd_db::freezeframe::FreezeFrameCatalog;
 use mcd_db::index::McdIndex;
+use mcd_db::installation::{InstallationCatalog, NodeResolver};
 use mcd_db::model::DidDef;
 use mcd_db::mwb::Mwb;
 use mcd_db::output_tests::OutputTestsFile;
 
-use crate::state::{DtcFilter, InterfaceKind, RecordKind, Tab};
+use crate::state::{DoIpEntity, DtcFilter, InterfaceKind, RecordKind, Tab};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -30,6 +31,10 @@ pub enum Message {
     FakePathChanged(String),
     BrowseFakePath,
     FakePathPicked(Option<PathBuf>),
+    DoIpHostChanged(String),
+    DiscoverDoIp,
+    DoIpDiscovered(Result<Vec<DoIpEntity>, String>),
+    DoIpEntityChosen(DoIpEntity),
 
     Connect,
     ConnectResult(Result<ConnectOutcome, String>),
@@ -109,6 +114,18 @@ pub enum Message {
     OutputTestRunResult(Result<Vec<u8>, String>),
     OutputTestStopResult(Result<Vec<u8>, String>),
 
+    // ── Installation list (gateway) ──
+    /// "Read installation list" pressed — read every `LIST_DIDS` entry.
+    ReadInstallationList,
+    /// DID → raw `0x22` payload; DIDs the ECU refused are simply absent.
+    InstallationListResult(Result<BTreeMap<u16, Vec<u8>>, String>),
+    /// Show every node the database knows, not just the installed ones.
+    InstallShowAllToggled(bool),
+    InstallFilterChanged(String),
+    /// A row's "Connect" pressed — switch the selected base variant to the
+    /// module that node names and reconnect to it.
+    ConnectToBaseVariant(String),
+
     ClearLog,
 }
 
@@ -124,6 +141,8 @@ pub struct ConnectOutcome {
     pub adapts: Option<Arc<Vec<DidDef>>>,
     pub coding: Option<Arc<Vec<DidDef>>>,
     pub freeze_frames: Option<Arc<FreezeFrameCatalog>>,
+    pub installation: Option<Arc<InstallationCatalog>>,
+    pub node_resolver: Option<Arc<NodeResolver>>,
 }
 
 #[derive(Debug, Clone)]

@@ -141,7 +141,7 @@ pub fn value_input_rows(
         let Some(kind) = encode::value_input_for(p) else {
             continue;
         };
-        let label = p.long_name.as_deref().unwrap_or("value").to_string();
+        let label = p.display_name().unwrap_or("value").to_string();
         let current = inputs.get(&idx).cloned().unwrap_or_default();
         let widget: Element<'static, Message> = match kind {
             ValueInput::Choice(options) => {
@@ -250,7 +250,7 @@ pub fn hover_hint<'a>(
 
 /// Full, untruncated label plus description for a DID / record row tooltip.
 pub fn record_hint(did: u32, def: &DidDef) -> String {
-    let mut hint = format!("0x{did:04X}  {}", def.long_name.as_deref().unwrap_or(""));
+    let mut hint = format!("0x{did:04X}  {}", def.display_name().unwrap_or(""));
     if let Some(desc) = def.description.as_deref().filter(|s| !s.is_empty()) {
         hint.push_str("\n\n");
         hint.push_str(strip_html(desc).trim());

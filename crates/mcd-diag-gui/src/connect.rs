@@ -1,6 +1,7 @@
 //! Connect flow: bring up the transport actor, read identification, and load
 //! the matching MCD database files. Triggered from the setup panel.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -10,9 +11,11 @@ use tokio::sync::oneshot;
 use mqb_transport::Interface;
 
 use mcd_db::index::BaseVariantIndex;
+use mcd_db::installation::{InstallationCatalog, NodeResolver};
+use mcd_db::model::DidDef;
 use mcd_db::mwb::Mwb;
 use mcd_db::patterns::match_variant;
-use mcd_db::routing::{CanAddresses, ECM_DEFAULTS};
+use mcd_db::routing::{load_routing, CanAddresses, ECM_DEFAULTS};
 
 use crate::message::{ConnectOutcome, Message};
 use crate::state::{InterfaceKind, State, Status};
@@ -35,10 +38,24 @@ pub fn connect(state: &mut State) -> Task<Message> {
     // below; the first scan is a brief file-system hit, cached afterwards.
     let addr = resolve_addresses(state);
     state.status = Status::Connecting;
-    state.log(format!(
-        "Connecting via {interface} to {} (tx=0x{:03X}, rx=0x{:03X}) …",
-        bv.name, addr.tx, addr.rx
-    ));
+    let route = match (&interface, addr.doip) {
+        (Interface::DoIp { .. }, Some(d)) => {
+            format!("logical 0x{:04X} ← 0x{:04X}", d.ecu_address, d.tester_address)
+        }
+        (Interface::DoIp { .. }, None) => "no DoIP address".to_string(),
+        _ => format!("tx=0x{:03X}, rx=0x{:03X}", addr.tx, addr.rx),
+    };
+    state.log(format!("Connecting via {interface} to {} ({route}) …", bv.name));
+
+    // The node → base-variant resolver is a pure database step, but it needs
+    // the platform's routing table, so it is built here where the index is in
+    // hand and moved into the connect task.
+    let resolver = state
+        .index
+        .as_ref()
+        .zip(state.selected_platform.as_deref())
+        .and_then(|(idx, plat)| load_routing(&idx.source, plat))
+        .map(|table| Arc::new(NodeResolver::new(&table)));
 
     // Store the handle now so subsequent ops can use it; the actor is spawned
     // in the task below (it needs a tokio runtime context). On a reconnect,
@@ -56,7 +73,7 @@ pub fn connect(state: &mut State) -> Task<Message> {
             let _ = prev_done.await;
         }
         let init = transport::spawn_actor(interface, addr, rx, teardown_done);
-        Message::ConnectResult(do_connect(handle, init, bv).await)
+        Message::ConnectResult(do_connect(handle, init, bv, resolver).await)
     })
 }
 
@@ -75,7 +92,16 @@ pub fn handle_connect_result(
             state.session.adapts = outcome.adapts.clone();
             state.session.coding = outcome.coding.clone();
             state.session.freeze_frames = outcome.freeze_frames.clone();
+            state.session.installation = outcome.installation.clone();
+            state.session.node_resolver = outcome.node_resolver.clone();
             state.freeze_frames_for_dtc.clear();
+            state.install_raw.clear();
+            state.install_rows.clear();
+            // The installation list is gateway-only; a reconnect to another
+            // module would otherwise leave the user on a tab that vanished.
+            if !state.tab_available(state.tab) {
+                state.tab = crate::state::Tab::Identification;
+            }
             state.status = Status::Connected;
             let bs_count = outcome
                 .basic_settings
@@ -131,6 +157,14 @@ fn build_interface(state: &State) -> Result<Interface, String> {
             bitrate: 500_000,
             native_isotp: true,
         }),
+        InterfaceKind::DoIp => {
+            let host = state.doip_host.trim();
+            if host.is_empty() {
+                Err("DoIP interface needs an entity host — scan, or type one".into())
+            } else {
+                format!("doip:{host}").parse()
+            }
+        }
         InterfaceKind::Fake => {
             if state.fake_path.trim().is_empty() {
                 Err("Fake interface needs a fixture path".into())
@@ -161,6 +195,7 @@ async fn do_connect(
     handle: SessionHandle,
     init: InitWaiter,
     bv: BaseVariantIndex,
+    node_resolver: Option<Arc<NodeResolver>>,
 ) -> Result<ConnectOutcome, String> {
     init.await
         .map_err(|_| "transport actor exited before initialising".to_string())??;
@@ -233,6 +268,10 @@ async fn do_connect(
             }
         });
 
+    // Gateway-only: empty on every other module, which is how the GUI
+    // decides whether to offer the Installation List tab.
+    let installation = Some(Arc::new(build_installation_catalog(&mwb, adapts.as_deref())));
+
     Ok(ConnectOutcome {
         identification,
         detected_ev,
@@ -242,7 +281,24 @@ async fn do_connect(
         adapts,
         coding,
         freeze_frames,
+        installation,
+        node_resolver,
     })
+}
+
+/// Build the gateway installation-list catalog from the connected ECU's
+/// record definitions.
+///
+/// The measured-value table is searched first and the adaptation table
+/// second: `0x04A3` ("specified installations") is an adaptation on most
+/// gateway variants and a plain readable DID on some, and either way it is
+/// read with `0x22`.
+fn build_installation_catalog(mwb: &Mwb, adapts: Option<&Vec<DidDef>>) -> InstallationCatalog {
+    let from_mwb: BTreeMap<u16, &DidDef> = mwb.dids.iter().map(|(did, def)| (*did, def)).collect();
+    let from_adapts: BTreeMap<u16, &DidDef> = adapts
+        .map(|v| v.iter().map(|def| (def.did_u16(), def)).collect())
+        .unwrap_or_default();
+    InstallationCatalog::build([&from_mwb, &from_adapts])
 }
 
 /// Load the BV measured-value table, then overlay the detected EV's table.

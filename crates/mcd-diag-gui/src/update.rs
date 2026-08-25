@@ -12,7 +12,8 @@ use crate::connect;
 use crate::message::Message;
 use crate::security;
 use crate::state::{LoginState, OutputTestRunState, RecordKind, RoutineRunState, State, Status};
-use crate::tabs::{basic_settings, dids, dtcs, output_tests, records};
+use crate::tabs::{basic_settings, dids, dtcs, installation, output_tests, records};
+use crate::transport;
 
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
@@ -108,6 +109,35 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::FakePathPicked(None) => Task::none(),
         Message::FakePathPicked(Some(p)) => {
             state.fake_path = p.display().to_string();
+            Task::none()
+        }
+
+        Message::DoIpHostChanged(s) => {
+            state.doip_host = s;
+            Task::none()
+        }
+        Message::DiscoverDoIp => {
+            state.doip_scanning = true;
+            state.log("Scanning for DoIP entities …");
+            Task::future(async { Message::DoIpDiscovered(transport::discover_doip().await) })
+        }
+        Message::DoIpDiscovered(result) => {
+            state.doip_scanning = false;
+            match result {
+                Ok(entities) => {
+                    state.log(format!("DoIP scan: {} entit(ies)", entities.len()));
+                    // A single hit is unambiguous, so save the user a click.
+                    if let [only] = entities.as_slice() {
+                        state.doip_host = only.host.clone();
+                    }
+                    state.doip_entities = entities;
+                }
+                Err(e) => state.log(format!("DoIP scan failed: {e}")),
+            }
+            Task::none()
+        }
+        Message::DoIpEntityChosen(entity) => {
+            state.doip_host = entity.host;
             Task::none()
         }
 
@@ -275,6 +305,22 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::StopOutputTest(did) => output_tests::stop_output_test(state, did),
         Message::OutputTestRunResult(r) => output_tests::handle_output_test_run(state, r),
         Message::OutputTestStopResult(r) => output_tests::handle_output_test_stop(state, r),
+
+        Message::ReadInstallationList => installation::read_list(state),
+        Message::InstallationListResult(r) => installation::handle_read(state, r),
+        Message::InstallShowAllToggled(v) => {
+            state.install_show_all = v;
+            Task::none()
+        }
+        Message::InstallFilterChanged(s) => {
+            state.install_filter = s;
+            Task::none()
+        }
+        Message::ConnectToBaseVariant(bv) => {
+            state.log(format!("Installation list: connecting to {bv}…"));
+            state.selected_bv = Some(bv);
+            connect::connect(state)
+        }
 
         Message::ClearLog => {
             state.log.clear();

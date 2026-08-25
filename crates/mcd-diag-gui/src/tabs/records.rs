@@ -55,7 +55,7 @@ pub fn view(state: &State, kind: RecordKind) -> Element<'_, Message> {
         let entries = records
             .iter()
             .map(|rec| {
-                let name = rec.long_name.as_deref().unwrap_or("");
+                let name = rec.display_name().unwrap_or("");
                 ListEntry {
                     haystack: format!("{name} {:04X}", rec.did).to_lowercase(),
                     label: format!("0x{:04X}  {name}", rec.did),
@@ -101,7 +101,7 @@ fn record_detail_view(state: &State, kind: RecordKind, did: u32) -> Element<'_, 
 
     let mut col = Column::new().spacing(3);
     col = col.push(
-        text(format!("0x{:04X} — {}", def.did, def.long_name.as_deref().unwrap_or(""))).size(16),
+        text(format!("0x{:04X} — {}", def.did, def.display_name().unwrap_or(""))).size(16),
     );
     if let Some(desc) = def.description.as_deref().filter(|s| !s.is_empty()) {
         col = col.push(text(strip_html(desc)).size(12));

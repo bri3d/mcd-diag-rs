@@ -9,6 +9,7 @@ use iced::widget::{combo_box, pane_grid};
 use mcd_db::basic_settings::BasicSettingsFile;
 use mcd_db::freezeframe::FreezeFrameCatalog;
 use mcd_db::index::{BaseVariantIndex, McdIndex};
+use mcd_db::installation::{InstallationCatalog, InstallationRow, NodeResolver};
 use mcd_db::model::DidDef;
 use mcd_db::mwb::Mwb;
 use mcd_db::output_tests::OutputTestsFile;
@@ -22,18 +23,42 @@ pub enum InterfaceKind {
     Panda,
     J2534,
     J2534IsoTp,
+    DoIp,
     Fake,
 }
 
 impl InterfaceKind {
-    pub const ALL: [Self; 4] = [Self::Panda, Self::J2534, Self::J2534IsoTp, Self::Fake];
+    pub const ALL: [Self; 5] = [
+        Self::Panda,
+        Self::J2534,
+        Self::J2534IsoTp,
+        Self::DoIp,
+        Self::Fake,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Panda => "Panda (USB)",
             Self::J2534 => "J2534 (raw CAN + soft ISO-TP)",
             Self::J2534IsoTp => "J2534 (native ISO 15765)",
+            Self::DoIp => "DoIP (Ethernet)",
             Self::Fake => "Fake (fixture file)",
         }
+    }
+}
+
+/// A DoIP entity found by [`crate::transport::discover_doip`], as shown in the
+/// setup panel's pick list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoIpEntity {
+    pub host: String,
+    pub vin: String,
+    pub logical_address: u16,
+}
+
+impl std::fmt::Display for DoIpEntity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let vin = if self.vin.is_empty() { "<no VIN>" } else { &self.vin };
+        write!(f, "{} — {vin} (0x{:04X})", self.host, self.logical_address)
     }
 }
 
@@ -55,10 +80,12 @@ pub enum Tab {
     Coding,
     BasicSettings,
     OutputTests,
+    /// Only offered by the gateway — see [`State::tab_available`].
+    InstallationList,
 }
 
 impl Tab {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Identification,
         Self::Dids,
         Self::Dtcs,
@@ -66,6 +93,7 @@ impl Tab {
         Self::Coding,
         Self::BasicSettings,
         Self::OutputTests,
+        Self::InstallationList,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -76,6 +104,7 @@ impl Tab {
             Self::Coding => "Coding",
             Self::BasicSettings => "Basic Settings",
             Self::OutputTests => "Output Tests",
+            Self::InstallationList => "Installation List",
         }
     }
 }
@@ -205,6 +234,12 @@ pub struct EcuSession {
     pub coding: Option<Arc<Vec<DidDef>>>,
     /// Freeze-frame / extended-data schema (UDS 0x19 0x06).
     pub freeze_frames: Option<Arc<FreezeFrameCatalog>>,
+    /// The gateway's installation-list tables, when this ECU publishes them.
+    /// Empty for every module that isn't a gateway.
+    pub installation: Option<Arc<InstallationCatalog>>,
+    /// Node → base variant resolver for the connected platform, built from
+    /// its routing table. `None` when the platform has no routing table.
+    pub node_resolver: Option<Arc<NodeResolver>>,
 }
 
 // ─── State ──────────────────────────────────────────────────────────────────
@@ -230,6 +265,11 @@ pub struct State {
     pub interface_kind: InterfaceKind,
     pub j2534_dll_path: String,
     pub fake_path: String,
+    /// DoIP entity host — typed, or filled in by picking a discovered entity.
+    pub doip_host: String,
+    /// Entities from the last UDP discovery sweep.
+    pub doip_entities: Vec<DoIpEntity>,
+    pub doip_scanning: bool,
 
     /// Live transport session, present once a connect succeeds. Every
     /// subsequent UDS op clones this handle and sends the actor a command
@@ -321,6 +361,16 @@ pub struct State {
     pub ot_run_state: OutputTestRunState,
     /// Raw bytes of the most recent UDS 0x2F positive-response echo.
     pub ot_response_raw: Option<Vec<u8>>,
+
+    // Installation list
+    /// Raw `0x22` payloads from the last read, keyed by DID.
+    pub install_raw: BTreeMap<u16, Vec<u8>>,
+    /// Joined rows, one per node, rebuilt after each read.
+    pub install_rows: Vec<InstallationRow>,
+    /// Show every node the database knows, not just the installed ones.
+    pub install_show_all: bool,
+    /// Substring filter over node name / number / base variant.
+    pub install_filter: String,
 }
 
 /// One decoded extended-data record returned by UDS 0x19 0x06 for a single DTC.
@@ -574,12 +624,42 @@ impl State {
         }
     }
 
+    /// Whether a tab has anything to show for the connected ECU. The
+    /// installation list is a gateway-only view, so it is hidden entirely on
+    /// every other module rather than shown empty.
+    pub fn tab_available(&self, tab: Tab) -> bool {
+        match tab {
+            Tab::InstallationList => self
+                .session
+                .installation
+                .as_ref()
+                .is_some_and(|c| !c.is_empty()),
+            _ => true,
+        }
+    }
+
+    /// Re-join the last installation-list read against the catalog. Called
+    /// after a read completes.
+    pub fn rebuild_install_rows(&mut self) {
+        self.install_rows = match self.session.installation.as_ref() {
+            Some(catalog) => catalog.join(
+                &self.install_raw,
+                self.session.node_resolver.as_deref(),
+            ),
+            None => Vec::new(),
+        };
+    }
+
     pub fn can_connect(&self) -> bool {
         self.index.is_some()
             && self.selected_platform.is_some()
             && self.selected_bv.is_some()
-            // The Fake interface is the only one needing a fixture path.
-            && (self.interface_kind != InterfaceKind::Fake || !self.fake_path.trim().is_empty())
+            && match self.interface_kind {
+                // The only two kinds needing an address of their own.
+                InterfaceKind::Fake => !self.fake_path.trim().is_empty(),
+                InterfaceKind::DoIp => !self.doip_host.trim().is_empty(),
+                _ => true,
+            }
             && !self.status.is_busy()
     }
 }
@@ -605,6 +685,7 @@ pub enum Status {
     ReadingAdapt,
     ReadingCoding,
     ReadingFreezeFrame,
+    ReadingInstallationList,
     WritingRecord,
     LoggingIn,
     Error(String),
@@ -623,6 +704,7 @@ impl Status {
                 | Status::ReadingAdapt
                 | Status::ReadingCoding
                 | Status::ReadingFreezeFrame
+                | Status::ReadingInstallationList
                 | Status::WritingRecord
                 | Status::LoggingIn
         )
@@ -639,6 +721,7 @@ impl Status {
             Status::ReadingAdapt => "Reading Adaptation…".into(),
             Status::ReadingCoding => "Reading Coding…".into(),
             Status::ReadingFreezeFrame => "Reading Freeze Frame…".into(),
+            Status::ReadingInstallationList => "Reading installation list…".into(),
             Status::WritingRecord => "Writing…".into(),
             Status::LoggingIn => "Security login…".into(),
             Status::Error(e) => format!("Error: {e}"),

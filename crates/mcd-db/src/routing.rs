@@ -17,7 +17,7 @@ use crate::source::McdSource;
 // `CanAddresses` and `RoutingTable` are the on-disk schema — re-exported here
 // so the historical `crate::routing::*` / `mcd_db::*` paths keep
 // resolving; the types themselves live in the shared `mcd-schema` crate.
-pub use crate::model::{CanAddresses, Protocol, RoutingTable};
+pub use crate::model::{CanAddresses, DoIpAddressing, Protocol, RoutingTable};
 
 /// Hard-coded default for any BV missing from the routing table — the engine
 /// ECM addresses.  We warn when we fall back to this so the user sees it.
@@ -26,6 +26,7 @@ pub const ECM_DEFAULTS: CanAddresses = CanAddresses {
     rx: 0x7E8,
     protocol: Protocol::Uds,
     tp20: None,
+    doip: None,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -166,10 +167,7 @@ mod tests {
 
     #[test]
     fn routing_table_json_roundtrips() {
-        let mut table = RoutingTable {
-            platform: "X".into(),
-            addresses: BTreeMap::new(),
-        };
+        let mut table = RoutingTable { platform: "X".into(), ..Default::default() };
         table
             .addresses
             .insert("BV_Foo".into(), CanAddresses { tx: 0x7E0, rx: 0x7E8, ..Default::default() });
@@ -191,6 +189,7 @@ mod tests {
                 "BV_Foo".to_string(),
                 CanAddresses { tx: 0x713, rx: 0x77D, ..Default::default() },
             )]),
+            ..Default::default()
         };
         std::fs::write(
             rdir.join("routing.json"),

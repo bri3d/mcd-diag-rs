@@ -198,12 +198,28 @@ pub struct CompuScale {
     pub upper_limit: JsonValue,
     pub long_name: Option<String>,
     pub long_name_id: Option<String>,
+    /// `long_name_id` resolved through `TRANSLATEDTEXT.csv` at extract time —
+    /// the label ODIS shows for this table entry.  `None` when the extract ran
+    /// without a translations file, or the id has no row.
+    #[serde(default)]
+    pub translated_name: Option<String>,
     // LINEAR-piecewise fields:
     pub coded_lower_limit: Option<Limit>,
     pub coded_upper_limit: Option<Limit>,
     pub physical_lower_limit: Option<Limit>,
     pub physical_upper_limit: Option<Limit>,
     pub formula: Option<String>,
+}
+
+impl CompuScale {
+    /// The label to show for this table entry: the ODIS translation when the
+    /// extract resolved one, else the MCD engineering `long_name`.
+    pub fn display_name(&self) -> Option<&str> {
+        self.translated_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(self.long_name.as_deref())
+    }
 }
 
 /// Unit metadata attached to a leaf DOP.  The dump nests SI-exponent
@@ -213,6 +229,9 @@ pub struct CompuScale {
 pub struct UnitInfo {
     pub long_name: Option<String>,
     pub long_name_id: Option<String>,
+    /// `long_name_id` resolved through `TRANSLATEDTEXT.csv` at extract time.
+    #[serde(default)]
+    pub translated_name: Option<String>,
     pub description: Option<String>,
     pub display_name: Option<String>,
     pub factor_si_to_unit: Option<f64>,
@@ -505,6 +524,11 @@ pub struct MuxCase {
 pub struct Parameter {
     pub long_name: Option<String>,
     pub long_name_id: Option<String>,
+    /// `long_name_id` resolved through `TRANSLATEDTEXT.csv` at extract time —
+    /// the name ODIS shows for this parameter, where the MCD `long_name` is
+    /// the engineering identifier.  Use [`Parameter::display_name`].
+    #[serde(default)]
+    pub translated_name: Option<String>,
     pub description: Option<String>,
     /// MCD parameter `short_name` (`Param_…`). Needed for LENGTH-KEY pairing:
     /// a `PARAM-LENGTH-INFO-TYPE` DOP's `length_key_short_name` references
@@ -532,6 +556,16 @@ pub struct Parameter {
 }
 
 impl Parameter {
+    /// The name to show for this parameter: the ODIS translation of
+    /// `long_name_id` when the extract resolved one, else the MCD engineering
+    /// `long_name`.
+    pub fn display_name(&self) -> Option<&str> {
+        self.translated_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(self.long_name.as_deref())
+    }
+
     /// Inner scalar of the `{ data_type, value }` wrapper on `default_value`.
     pub fn default_scalar(&self) -> Option<&serde_json::Value> {
         self.default_value.as_ref()?.get("value")
@@ -584,6 +618,10 @@ pub struct DidDef {
     pub did: u32,
     pub long_name: Option<String>,
     pub long_name_id: Option<String>,
+    /// `long_name_id` resolved through `TRANSLATEDTEXT.csv` at extract time —
+    /// the record name ODIS shows.  Use [`DidDef::display_name`].
+    #[serde(default)]
+    pub translated_name: Option<String>,
     pub description: Option<String>,
     pub byte_position: Option<u32>,
     #[serde(default)]
@@ -595,6 +633,16 @@ impl DidDef {
     /// The DID encoded as a UDS `0x22` data identifier (`u16`).
     pub fn did_u16(&self) -> u16 {
         self.did as u16
+    }
+
+    /// The name to show for this record: the ODIS translation of
+    /// `long_name_id` when the extract resolved one, else the MCD engineering
+    /// `long_name`.
+    pub fn display_name(&self) -> Option<&str> {
+        self.translated_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(self.long_name.as_deref())
     }
 }
 
@@ -651,9 +699,15 @@ pub struct EcuVariantPattern {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PatternMatch {
+    /// ODX file identifier (DID `0xF19E`).  Empty when the pattern matches on
+    /// `subsystem_part_number` alone — a shape ~120 EVs in the data set use,
+    /// where the extractor emits `null` for both id and version.  An empty
+    /// identifier must never be treated as a match; see
+    /// `mcd_db::patterns::match_variant`.
+    #[serde(deserialize_with = "de_string_or_null")]
     pub odx_file_identifier: String,
-    /// ODX file version.  Empty when the pattern places no version
-    /// constraint — the extractor emits `null` in that case.
+    /// ODX file version (DID `0xF1A2`).  Empty when the pattern places no
+    /// version constraint — the extractor emits `null` in that case.
     #[serde(deserialize_with = "de_string_or_null")]
     pub odx_file_version: String,
     #[serde(default)]
@@ -789,9 +843,25 @@ pub struct Tp20Addressing {
     pub ecu_tx_id: u32,
 }
 
-/// Per-base-variant CAN addressing. For [`Protocol::Uds`] the `tx`/`rx` ISO-TP
+/// DoIP (ISO 13400-2) logical addressing for a base variant, from the
+/// `PR_UDSOnIP*` comparams. Present only on platforms with an Ethernet
+/// diagnostic stack; the CAN fields stay valid alongside it, since DoIP is an
+/// alternative transport for the same UDS base variant rather than a protocol
+/// of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoIpAddressing {
+    /// `CP_DoIPLogicalEcuAddress` — logical target address of this ECU.
+    #[serde(with = "hex_u16")]
+    pub ecu_address: u16,
+    /// `CP_DoIPLogicalTesterAddress` — the address we claim (platform-wide).
+    #[serde(with = "hex_u16")]
+    pub tester_address: u16,
+}
+
+/// Per-base-variant addressing. For [`Protocol::Uds`] the `tx`/`rx` ISO-TP
 /// pair drives the channel; for [`Protocol::Kwp2000Tp20`] the `tp20` field does,
 /// and `tx`/`rx` hold the TP2.0 setup request/response ids for reference.
+/// `doip` is filled in as well when the platform has an Ethernet stack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CanAddresses {
     /// Tester → ECU (physical request ID).
@@ -807,6 +877,40 @@ pub struct CanAddresses {
     /// TP2.0 channel addressing; `Some` only for [`Protocol::Kwp2000Tp20`].
     #[serde(default)]
     pub tp20: Option<Tp20Addressing>,
+    /// DoIP logical addressing; `Some` when the platform has an Ethernet stack.
+    #[serde(default)]
+    pub doip: Option<DoIpAddressing>,
+}
+
+/// A base variant's `MCD_DB_LOGICAL_LINK` identity, from the platform's
+/// `0.0.0@VI_<platform>.vi` vehicle-information pool.
+///
+/// The `long_name_id` is the interesting field: `SFT000<hh>`, where `hh` is
+/// the VAG address word. The gateway's installation-list node parameters carry
+/// the **same** id, so it is the join key from a gateway node to the base
+/// variant that node names — and hence to that module's CAN addresses.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogicalLink {
+    /// Link short name (`LL_HeadUpDisplUDS`).
+    pub short_name: Option<String>,
+    /// MCD engineering long name (`Head Up Display UDS`).
+    pub long_name: Option<String>,
+    /// `SFT000<hh>` — the text id shared with the gateway's node parameters.
+    pub long_name_id: Option<String>,
+    /// `long_name_id` resolved through `TRANSLATEDTEXT.csv` at extract time
+    /// (`Head-Up-Display`).  `None` without a translations file.
+    #[serde(default)]
+    pub translated_name: Option<String>,
+}
+
+impl LogicalLink {
+    /// Best display string: the ODIS translation, else the MCD long name.
+    pub fn display_name(&self) -> Option<&str> {
+        self.translated_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(self.long_name.as_deref())
+    }
 }
 
 /// A per-platform table of CAN addresses, one entry per Base Variant —
@@ -817,6 +921,10 @@ pub struct RoutingTable {
     pub platform: String,
     /// BV short name → CAN addresses.
     pub addresses: std::collections::BTreeMap<String, CanAddresses>,
+    /// BV short name → its vehicle-information logical link.  Defaulted so a
+    /// routing table written before logical links were extracted still loads.
+    #[serde(default)]
+    pub links: std::collections::BTreeMap<String, LogicalLink>,
 }
 
 /// serde adapter for a CAN identifier.  In JSON it reads/writes a `0xNNN`
@@ -847,6 +955,32 @@ mod hex_u32 {
     }
 }
 
+/// [`hex_u32`]'s 16-bit twin, for DoIP logical addresses.
+mod hex_u16 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &u16, s: S) -> Result<S::Ok, S::Error> {
+        if s.is_human_readable() {
+            s.serialize_str(&format!("0x{v:04X}"))
+        } else {
+            s.serialize_u16(*v)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+        if d.is_human_readable() {
+            let s = String::deserialize(d)?;
+            let body = s
+                .strip_prefix("0x")
+                .or_else(|| s.strip_prefix("0X"))
+                .unwrap_or(&s);
+            u16::from_str_radix(body, 16).map_err(serde::de::Error::custom)
+        } else {
+            u16::deserialize(d)
+        }
+    }
+}
+
 // Tests
 
 #[cfg(test)]
@@ -866,7 +1000,8 @@ mod tests {
                 lower_limit: JsonValue(json!(0)),
                 upper_limit: JsonValue(json!(1)),
                 long_name: Some("OFF".into()),
-                long_name_id: None,
+                long_name_id: Some("MAS00001".into()),
+                translated_name: Some("off".into()),
                 coded_lower_limit: None,
                 coded_upper_limit: None,
                 physical_lower_limit: None,
@@ -884,6 +1019,7 @@ mod tests {
             did: 0x1234,
             long_name: Some("Sample".into()),
             long_name_id: None,
+            translated_name: None,
             description: None,
             byte_position: None,
             bit_position: 0,
@@ -893,7 +1029,8 @@ mod tests {
                 byte_size: Some(1),
                 parameters: vec![Parameter {
                     long_name: Some("p0".into()),
-                    long_name_id: None,
+                    long_name_id: Some("SFT00001".into()),
+                    translated_name: Some("Engine electronics".into()),
                     description: None,
                     short_name: None,
                     byte_position: Some(0),
@@ -918,6 +1055,8 @@ mod tests {
         assert!(text.contains(r#""type":"INFINITE""#), "{text}");
         // `JsonValue` stays a bare value, `CanAddresses` a hex string.
         assert!(text.contains(r#""value":3"#), "{text}");
+        // Resolved ODIS names ride alongside the MCD engineering names.
+        assert!(text.contains(r#""translated_name":"Engine electronics""#), "{text}");
 
         let back: DidDef = serde_json::from_str(&text).unwrap();
         assert_eq!(
@@ -947,20 +1086,63 @@ mod tests {
             rx: 0x201,
             protocol: Protocol::Kwp2000Tp20,
             tp20: Some(Tp20Addressing { dest: 0x01, setup_id: 0x200, ecu_tx_id: 0x300 }),
+            doip: None,
+        };
+        let doip = CanAddresses {
+            tx: 0x17FC0076,
+            rx: 0x17FE0076,
+            doip: Some(DoIpAddressing { ecu_address: 0x3076, tester_address: 0x0E80 }),
+            ..Default::default()
         };
         table.addresses.insert("BV_X".into(), uds);
         table.addresses.insert("BV_KWP".into(), kwp);
+        table.addresses.insert("BV_ETH".into(), doip);
+        let link = LogicalLink {
+            short_name: Some("LL_X".into()),
+            long_name: Some("X UDS".into()),
+            long_name_id: Some("SFT00001".into()),
+            translated_name: Some("Engine electronics".into()),
+        };
+        table.links.insert("BV_X".into(), link.clone());
         let bytes = postcard::to_stdvec(&table).unwrap();
         let back: RoutingTable = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(back.addresses["BV_X"], uds);
         assert_eq!(back.addresses["BV_KWP"], kwp);
+        assert_eq!(back.addresses["BV_ETH"], doip);
+        assert_eq!(back.links["BV_X"], link);
+    }
+
+    #[test]
+    fn a_doip_address_is_hex_in_json_and_native_in_postcard() {
+        let addr = CanAddresses {
+            tx: 0x17FC0076,
+            rx: 0x17FE0076,
+            doip: Some(DoIpAddressing { ecu_address: 0x3076, tester_address: 0x0E80 }),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(addr).unwrap();
+        assert_eq!(json["doip"]["ecu_address"], "0x3076");
+        assert_eq!(json["doip"]["tester_address"], "0x0E80");
+        assert_eq!(serde_json::from_value::<CanAddresses>(json).unwrap(), addr);
+
+        let bytes = postcard::to_stdvec(&addr).unwrap();
+        assert_eq!(postcard::from_bytes::<CanAddresses>(&bytes).unwrap(), addr);
+    }
+
+    #[test]
+    fn routing_table_without_links_still_loads() {
+        // Tables written before logical links were extracted omit `links`.
+        let json = r#"{"platform":"X","addresses":{}}"#;
+        let table: RoutingTable = serde_json::from_str(json).unwrap();
+        assert!(table.links.is_empty());
     }
 
     #[test]
     fn routing_entry_without_protocol_field_defaults_to_uds() {
-        // Tables written before TP2.0 support omit `protocol`/`tp20`.
+        // Tables written before TP2.0/DoIP support omit these fields.
         let addr: CanAddresses = serde_json::from_str(r#"{"tx":"0x7E0","rx":"0x7E8"}"#).unwrap();
         assert_eq!(addr.protocol, Protocol::Uds);
         assert_eq!(addr.tp20, None);
+        assert_eq!(addr.doip, None);
     }
 }

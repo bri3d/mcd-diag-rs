@@ -59,9 +59,9 @@ pub fn encode_option_record(
             | Some("PHYS-CONST")
             | Some("LENGTH-KEY") => {}
             Some(other) => return Err(format!("parameter '{}' has unsupported type {other}",
-                p.long_name.as_deref().unwrap_or("?"))),
+                p.display_name().unwrap_or("?"))),
             None => return Err(format!("parameter '{}' has no parameter_type",
-                p.long_name.as_deref().unwrap_or("?"))),
+                p.display_name().unwrap_or("?"))),
         }
     }
     // Compute required buffer size — explicit byte_size if available, else
@@ -96,10 +96,10 @@ pub fn encode_option_record(
                 let value = p
                     .const_scalar()
                     .ok_or_else(|| format!("CODED-CONST '{}' has no constant value",
-                        p.long_name.as_deref().unwrap_or("?")))?;
+                        p.display_name().unwrap_or("?")))?;
                 let raw = json_value_as_u64(value)
                     .ok_or_else(|| format!("CODED-CONST '{}' constant is not numeric",
-                        p.long_name.as_deref().unwrap_or("?")))?;
+                        p.display_name().unwrap_or("?")))?;
                 write_param(&mut buf, p, raw)?;
             }
             // `PHYS-CONST` carries a fixed default but is user-editable in
@@ -127,7 +127,7 @@ pub fn encode_option_record(
             let short = p.short_name.as_deref().ok_or_else(|| {
                 format!(
                     "LENGTH-KEY '{}' has no short_name",
-                    p.long_name.as_deref().unwrap_or("?")
+                    p.display_name().unwrap_or("?")
                 )
             })?;
             let length = dynamic_lengths.get(short).copied().unwrap_or(0);
@@ -157,7 +157,7 @@ fn encode_dynamic_value(
     cursor: &mut Option<usize>,
     dynamic_lengths: &mut BTreeMap<String, u64>,
 ) -> Result<(), String> {
-    let name = p.long_name.as_deref().unwrap_or("?");
+    let name = p.display_name().unwrap_or("?");
     let raw_input = inputs.get(&idx).map(String::as_str).unwrap_or("").trim();
     let bytes = if raw_input.is_empty() {
         Vec::new()
@@ -246,7 +246,7 @@ fn encode_value_param(
     idx: usize,
     inputs: &BTreeMap<usize, String>,
 ) -> Result<(), String> {
-    let name = p.long_name.as_deref().unwrap_or("?");
+    let name = p.display_name().unwrap_or("?");
     let input = match inputs.get(&idx).map(|s| s.trim()).filter(|s| !s.is_empty()) {
         Some(s) => s,
         // A blank input is an error only for a field that *must* carry bytes;
@@ -301,10 +301,13 @@ fn texttable_options(leaf: &LeafDop) -> Vec<(String, u64)> {
         .iter()
         .filter_map(|s| {
             let coded = json_value_as_u64(&s.lower_limit)?;
+            // Must match `codec`'s label exactly: the GUI seeds a dropdown
+            // from a decoded read, so a label mismatch would leave the
+            // pick-list with no selection.
             let label = s
-                .long_name
-                .clone()
+                .display_name()
                 .filter(|l| !l.is_empty())
+                .map(str::to_string)
                 .unwrap_or_else(|| format!("0x{coded:X}"));
             Some((label, coded))
         })

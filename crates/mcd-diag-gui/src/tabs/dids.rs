@@ -25,7 +25,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
             .dids
             .iter()
             .map(|(did, def)| {
-                let name = def.long_name.as_deref().unwrap_or("");
+                let name = def.display_name().unwrap_or("");
                 ListEntry {
                     haystack: format!("{name} {did:04X}").to_lowercase(),
                     label: format!("0x{did:04X}  {name}"),
@@ -60,7 +60,7 @@ fn did_detail_view(state: &State, did: u16) -> Element<'_, Message> {
         return text(format!("DID 0x{did:04X} not in current database")).into();
     };
     let mut col = Column::new().spacing(3);
-    col = col.push(text(format!("0x{did:04X} — {}", def.long_name.as_deref().unwrap_or(""))).size(16));
+    col = col.push(text(format!("0x{did:04X} — {}", def.display_name().unwrap_or(""))).size(16));
     if let Some(desc) = def.description.as_deref() {
         if !desc.is_empty() {
             col = col.push(text(strip_html(desc)).size(12));

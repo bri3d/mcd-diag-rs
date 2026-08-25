@@ -27,7 +27,7 @@ pub use extract_all::{run_extract, ExtractOptions, ExtractPhase, ExtractStats, P
 pub use error::{ExtractError, Result};
 pub use parse_dop::parse_dop;
 pub use project::Project;
-pub use translations::Translations;
+pub use translations::{apply_translated_names, Translations};
 pub use traverse::{plan_base_variant, protocol_layer_data, SectionFile, VariantJob};
 
 pub use table_service::{TableSection, ADAPTATIONS, CODING, MWB};
@@ -41,7 +41,9 @@ pub use freezeframe::extract_variant as extract_freezeframes;
 /// Extract the matching patterns of one ECU variant.
 pub use patterns::extract_variant as extract_patterns;
 /// Extract the CAN routing addresses of one base variant.
-pub use routing::{extract_routing, RoutingEntry};
+pub use routing::{extract_doip_tester, extract_routing, RoutingEntry};
+/// Extract a platform's vehicle-information logical links, keyed by base variant.
+pub use routing::extract_logical_links;
 /// Extract the Basic Settings routines of one variant.
 pub use basic_settings::extract_variant as extract_basic_settings;
 /// Extract the Output Tests of one variant.

@@ -121,7 +121,7 @@ fn postcard_tree_indexes_and_loads() {
 
     // Routing — `CanAddresses` hex-vs-native round-trip.
     let addr = RoutingCache::new().get(&idx.source, "VW37X", "BV_X");
-    assert_eq!(addr, CanAddresses { tx: 0x713, rx: 0x77D });
+    assert_eq!(addr, CanAddresses { tx: 0x713, rx: 0x77D, ..Default::default() });
 }
 
 /// A platform whose Base Variants mix `.json` and `.postcard` files loads
@@ -158,7 +158,7 @@ fn postcard_dir_source_reads() {
     let src = McdSource::dir(root);
     assert!(src.file_exists("Routing/VW37X/routing.postcard"));
     let addr = RoutingCache::new().get(&src, "VW37X", "BV_X");
-    assert_eq!(addr, CanAddresses { tx: 0x713, rx: 0x77D });
+    assert_eq!(addr, CanAddresses { tx: 0x713, rx: 0x77D, ..Default::default() });
 }
 
 /// Walk up from the working directory looking for a built artifact.
