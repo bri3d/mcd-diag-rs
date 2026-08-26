@@ -19,6 +19,7 @@ use crate::freezeframe::{self, FreezeFrameCatalog, FreezeFrameError};
 use crate::model::{DidDef, Dtc, EcuVariantPattern, Protocol};
 use crate::mwb::{self, Mwb, MwbError};
 use crate::output_tests::{self, OutputTestsFile};
+use crate::services::{self, ServicesFile};
 use crate::patterns;
 use crate::source::McdSource;
 
@@ -67,6 +68,8 @@ pub struct BaseVariantIndex {
     pub basic_settings_dir: Option<String>,
     /// `OutputTests/<platform>/<bv>/`, if present.
     pub output_tests_dir: Option<String>,
+    /// `Services/<platform>/<bv>/`, if present.
+    pub services_dir: Option<String>,
 }
 
 impl McdIndex {
@@ -140,6 +143,7 @@ impl McdIndex {
                             &platform_name,
                             &bv_name,
                         ),
+                        services_dir: section_dir(&source, "Services", &platform_name, &bv_name),
                     },
                 );
             }
@@ -279,21 +283,61 @@ impl BaseVariantIndex {
     }
 
     /// Load this EV's freeze-frame schema catalog (`FF_<short>`).
+    ///
+    /// `None` when this ECU variant has no `FF_EV_*` file of its own — which
+    /// is the common case, not the exception: `mcd-extract` only emits one
+    /// when the *variant's own* layer declares `MUX_DTCExtenDataRecor`, and
+    /// most variants inherit it from the base variant instead (the engine ECU
+    /// on VW37X has 858 variants and 37 `FF_EV_*` files).  Use
+    /// [`load_freezeframe`](Self::load_freezeframe) to pick up the base
+    /// variant's catalog in that case.
     pub fn load_ev_freezeframe(
         &self,
         short_name: &str,
     ) -> Option<Result<FreezeFrameCatalog, FreezeFrameError>> {
         let rel = find_ev_file(&self.source, self.freezeframe_dir.as_deref(), "FF_", short_name)?;
-        let r = self
-            .source
-            .read(&rel)
-            .map_err(|source| FreezeFrameError::Io { path: rel.clone(), source })
-            .and_then(|b| {
-                freezeframe::parse_freezeframe(&b, &rel).map_err(|source| {
-                    FreezeFrameError::Parse { path: rel.clone(), source }
-                })
-            });
-        Some(r)
+        Some(self.read_freezeframe(&rel))
+    }
+
+    /// Load the Base-Variant freeze-frame schema catalog (`FF_BV_*`).
+    ///
+    /// This is the inherited definition every ECU variant of the BV falls back
+    /// to, and it is a superset: on VW37X `BV_EnginContrModul1UDS` it carries
+    /// records `0x01`/`0x02`/`0x70`/`0x71` *and* the OBD ones (`0x91`–`0x93`)
+    /// that the per-EV files omit.
+    pub fn load_bv_freezeframe(&self) -> Option<Result<FreezeFrameCatalog, FreezeFrameError>> {
+        // Found by scanning for the `FF_BV_*` stem rather than by building
+        // `FF_<self.name>`: a KWP2000/TP2.0 stub BV carries its UDS sibling's
+        // section directories under its own name, so the two would not match.
+        let dir = self.freezeframe_dir.as_deref()?;
+        let (files, _) = self.source.list(dir);
+        let name = files
+            .into_iter()
+            .find(|n| data_file_stem(n).is_some_and(|s| s.starts_with("FF_BV_")))?;
+        Some(self.read_freezeframe(&format!("{dir}/{name}")))
+    }
+
+    /// The freeze-frame catalog to decode `0x19 0x06` responses with: this ECU
+    /// variant's own, else the base variant's inherited one.  `None` only when
+    /// the BV has no freeze-frame data at all.
+    pub fn load_freezeframe(
+        &self,
+        short_name: Option<&str>,
+    ) -> Option<Result<FreezeFrameCatalog, FreezeFrameError>> {
+        short_name
+            .and_then(|ev| self.load_ev_freezeframe(ev))
+            .or_else(|| self.load_bv_freezeframe())
+    }
+
+    fn read_freezeframe(&self, rel: &str) -> Result<FreezeFrameCatalog, FreezeFrameError> {
+        let bytes = self.source.read(rel).map_err(|source| FreezeFrameError::Io {
+            path: rel.to_string(),
+            source,
+        })?;
+        freezeframe::parse_freezeframe(&bytes, rel).map_err(|source| FreezeFrameError::Parse {
+            path: rel.to_string(),
+            source,
+        })
     }
 
     /// Load this EV's Basic Settings catalog (`BS_<short>`).
@@ -323,6 +367,25 @@ impl BaseVariantIndex {
             .read(&rel)
             .map_err(|source| output_tests::LoadError::Io { path: rel.clone(), source })
             .and_then(|b| output_tests::parse_output_tests(&b, &rel));
+        Some(r)
+    }
+
+    /// Load this base variant's diagnostic-service catalog (`SVC_<bv>`).
+    ///
+    /// Found by scanning for the `SVC_` stem: a KWP2000/TP2.0 stub BV carries
+    /// its UDS sibling's section directories under its own name.
+    pub fn load_services(&self) -> Option<Result<ServicesFile, services::LoadError>> {
+        let dir = self.services_dir.as_deref()?;
+        let (files, _) = self.source.list(dir);
+        let name = files
+            .into_iter()
+            .find(|n| data_file_stem(n).is_some_and(|s| s.starts_with("SVC_")))?;
+        let rel = format!("{dir}/{name}");
+        let r = self
+            .source
+            .read(&rel)
+            .map_err(|source| services::LoadError::Io { path: rel.clone(), source })
+            .and_then(|b| services::parse_services(&b, &rel));
         Some(r)
     }
 }
@@ -389,6 +452,59 @@ mod tests {
     use crate::model::{CanAddresses, RoutingTable, Tp20Addressing};
     use std::collections::BTreeMap;
 
+    /// One `FF_*` record wrapping a single 8-bit parameter, named `name`.
+    fn ff_record(name: &str, id: u32) -> serde_json::Value {
+        serde_json::json!({
+            "name": name,
+            "description": null,
+            "lower_limit": id, "upper_limit": id, "data_offset": 1,
+            "obj": {
+                "type": "STRUCTURE", "long_name": name, "description": null,
+                "byte_size": 1,
+                "parameters": [{
+                    "type": "PARAMETER", "long_name": "x",
+                    "byte_position": 0, "bit_position": 0,
+                    "parameter_type": "VALUE", "default_value": null,
+                    "dop": { "type": "DOP", "coded_base_data_type": "A_UINT32",
+                             "bit_length": 8, "endianness": "big",
+                             "compu_category": "IDENTICAL" }
+                }]
+            }
+        })
+    }
+
+    /// Most ECU variants have no `FF_EV_*` of their own — `mcd-extract` only
+    /// writes one when the variant's *own* layer declares the extended-data
+    /// MUX — so the base variant's catalog has to stand in, or `0x19 0x06`
+    /// responses decode to nothing.
+    #[test]
+    fn freezeframe_falls_back_to_the_base_variant_catalog() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("PIDs/PLAT/BV_Foo")).unwrap();
+        let ff = root.join("FreezeFrame/PLAT/BV_Foo");
+        std::fs::create_dir_all(&ff).unwrap();
+        let write = |name: &str, recs: serde_json::Value| {
+            std::fs::write(ff.join(name), serde_json::to_vec(&recs).unwrap()).unwrap()
+        };
+        write("FF_BV_Foo.json", serde_json::json!([ff_record("inherited", 1)]));
+        write("FF_EV_HasOwn_001.json", serde_json::json!([ff_record("own", 1)]));
+
+        let index = McdIndex::scan(root).unwrap();
+        let bv = index.platform("PLAT").unwrap().base_variants.get("BV_Foo").unwrap();
+
+        let name_of = |ev: Option<&str>| {
+            bv.load_freezeframe(ev).unwrap().unwrap().lookup(1).unwrap().name.clone()
+        };
+        // A variant with its own file keeps it...
+        assert_eq!(name_of(Some("EV_HasOwn_001")), "own");
+        // ...one without falls back, as does an undetected variant.
+        assert_eq!(name_of(Some("EV_Inherits_001")), "inherited");
+        assert_eq!(name_of(None), "inherited");
+        // The per-EV loader still reports "no file of its own".
+        assert!(bv.load_ev_freezeframe("EV_Inherits_001").is_none());
+    }
+
     #[test]
     fn kwp_bv_pairs_to_uds_sibling_and_orphans_are_hidden() {
         let tmp = tempfile::tempdir().unwrap();
@@ -406,6 +522,7 @@ mod tests {
             protocol: Protocol::Kwp2000Tp20,
             tp20: Some(Tp20Addressing { dest, setup_id: 0x200, ecu_tx_id: 0x300 }),
             doip: None,
+            func_tx: None,
         };
         let mut addresses = BTreeMap::new();
         addresses.insert("BV_FooUDS".to_string(), CanAddresses { tx: 0x7E0, rx: 0x7E8, ..Default::default() });

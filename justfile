@@ -57,12 +57,14 @@ dist: build build-packager
 # it and DTC descriptions fall back to their raw text.  The ZIP is staged in
 # dist/ next to the GUI .exe, where the GUI auto-loads it (no Browse step).
 #
-# `input` is the FULL raw tree — ../VWMCD, ~278 platform directories. ../Input
-# is a four-platform subset kept for quick iteration; packing from it produces
-# a data set ~8x smaller, and it silently overwrites the full one in dist/.
+# `input` is the FULL raw tree — ../MCD-Projects/VWMCD, the newer curated set
+# the shipped dist/ ZIPs are built from (89 platforms with diagnosable base
+# variants). ../VWMCD is an older 2023 snapshot with fewer ECU variants per BV;
+# ../Input is a four-platform subset kept for quick iteration. Packing from
+# either of the latter two silently overwrites the full data set in dist/.
 #
-#   just package-data ../VWMCD ../Input/TRANSLATEDTEXT.csv   # the real thing
-#   just package-data ../Input                               # quick subset
+#   just package-data ../MCD-Projects/VWMCD ../Input/TRANSLATEDTEXT.csv  # the real thing
+#   just package-data ../Input                                           # quick subset
 #
 # `mcd-extract` writes a fresh JSON tree into a clean staging dir (wiped
 # first, so a stale prior run cannot leak in — never reuse an existing

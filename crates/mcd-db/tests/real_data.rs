@@ -230,6 +230,7 @@ fn full_tree_loads() {
             let p = &platform.name;
             let b = &bv.name;
             check!(format!("{p}/{b} BV-PIDs"), bv.load_bv_pids());
+            check!(format!("{p}/{b} BV-FreezeFrame"), bv.load_bv_freezeframe());
             for ev in bv.ev_pids.keys() {
                 check!(format!("{p}/{b}/{ev} PIDs"), bv.load_ev_pids(ev));
                 check!(format!("{p}/{b}/{ev} DTCs"), bv.load_ev_dtcs(ev));
@@ -436,4 +437,46 @@ fn vw37x_gateway_names_and_resolves_its_nodes() {
     let resolved = rows.iter().filter(|r| r.base_variant.is_some()).count();
     eprintln!("VW37X: {} nodes, {best_named} named, {resolved} resolved", rows.len());
     assert!(resolved >= 50, "VW37X resolved only {resolved} nodes");
+}
+
+/// The layer stack decides the fault clear: the ECM's four parent layers all
+/// decline to inherit `DiagnServi_ClearDiagnInfor`, leaving only OBD mode
+/// `04`, functionally addressed. The BCM inherits it and keeps `14 FF FF FF`.
+#[test]
+fn vw37x_fault_clears_match_the_layer_stack() {
+    use mcd_db::model::Addressing;
+    use mcd_db::services::clear_requests;
+
+    let Some(idx) = index() else {
+        eprintln!("skip: no MCD_Data_Output tree or ZIP found");
+        return;
+    };
+    let Some(platform) = idx.platform("VW37X") else {
+        eprintln!("skip: data set has no VW37X");
+        return;
+    };
+    let clears = |bv: &str| {
+        let bv = platform.base_variants.get(bv).expect("base variant present");
+        let Some(file) = bv.load_services() else {
+            panic!("no Services file — re-run `just package-data`");
+        };
+        clear_requests(&file.expect("services parse"))
+    };
+
+    let ecm = clears("BV_EnginContrModul1UDS");
+    assert_eq!(ecm.len(), 1, "ECM should have exactly one fault clear: {ecm:?}");
+    assert_eq!(ecm[0].request, vec![0x04]);
+    assert_eq!(ecm[0].addressing, Addressing::Functional);
+
+    // Sorts ahead of the functional one, so a plain "Clear DTCs" hits only
+    // this module.
+    let bcm = clears("BV_CentrElectUDS");
+    assert_eq!(bcm[0].request, vec![0x14, 0xFF, 0xFF, 0xFF]);
+    assert_eq!(bcm[0].addressing, Addressing::Physical);
+    assert!(bcm.iter().any(|c| c.request == vec![0x04]));
+
+    // The transmission inherits only the WWH-OBD emissions-group form.
+    let tcm = clears("BV_TransContrModulUDS");
+    assert_eq!(tcm[0].request, vec![0x14, 0xFF, 0xFF, 0x33]);
+    assert_eq!(tcm[0].addressing, Addressing::Physical);
 }

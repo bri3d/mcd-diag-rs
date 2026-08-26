@@ -63,7 +63,22 @@ const PATTERN_JSON: &str = r#"{
 
 const ROUTING_JSON: &str = r#"{
   "platform": "VW37X",
-  "addresses": { "BV_X": { "tx": "0x713", "rx": "0x77D" } }
+  "addresses": { "BV_X": { "tx": "0x713", "rx": "0x77D", "func_tx": "0x700" } }
+}"#;
+
+/// `request_bytes` is a hex string in JSON and raw bytes in postcard.
+const SERVICES_JSON: &str = r#"{
+  "bv_short_name": "BV_X",
+  "services": [
+    { "short_name": "DiagnServi_ClearDiagnInfor", "long_name": "Clear Diagnostic Information",
+      "semantic": "FAULTCLEAR", "addressing": "Physical",
+      "source_layer": "0.0.0@PR_UDSOnCAN.pr", "request": null,
+      "request_bytes": "14FFFFFF" },
+    { "short_name": "DiagnServi_ClearResetEmissRelatDiagnInfor",
+      "semantic": "FAULTCLEAR", "addressing": "Functional",
+      "source_layer": "0.0.0@FG_AllUDSSyste.fg", "request": null,
+      "request_bytes": "04" }
+  ]
 }"#;
 
 /// A full postcard tree indexes and loads, and every format-aware schema spot
@@ -86,6 +101,11 @@ fn postcard_tree_indexes_and_loads() {
         &to_postcard::<EcuVariantPattern>(PATTERN_JSON),
     );
     write(root, "Routing/VW37X/routing.postcard", &to_postcard::<RoutingTable>(ROUTING_JSON));
+    write(
+        root,
+        "Services/VW37X/BV_X/SVC_BV_X.postcard",
+        &to_postcard::<ServicesFile>(SERVICES_JSON),
+    );
 
     let idx = McdIndex::scan(root).unwrap();
     let bv = idx.base_variant("VW37X", "BV_X").expect("BV indexed from .postcard tree");
@@ -121,7 +141,21 @@ fn postcard_tree_indexes_and_loads() {
 
     // Routing — `CanAddresses` hex-vs-native round-trip.
     let addr = RoutingCache::new().get(&idx.source, "VW37X", "BV_X");
-    assert_eq!(addr, CanAddresses { tx: 0x713, rx: 0x77D, ..Default::default() });
+    assert_eq!(
+        addr,
+        CanAddresses { tx: 0x713, rx: 0x77D, func_tx: Some(0x700), ..Default::default() }
+    );
+
+    // Services — `request_bytes` hex-vs-native round-trip, order preserved.
+    let services = bv.load_services().expect("services indexed").expect("services decode");
+    let clears = mcd_db::services::clear_requests(&services);
+    assert_eq!(clears.len(), 2);
+    assert_eq!(clears[0].request, vec![0x14, 0xFF, 0xFF, 0xFF]);
+    assert_eq!(clears[0].addressing, Addressing::Physical);
+    assert_eq!(clears[0].label, "Clear Diagnostic Information");
+    assert!(clears[1].is_functional());
+    // No `long_name` on the second, so the label falls back to the short name.
+    assert_eq!(clears[1].label, "DiagnServi_ClearResetEmissRelatDiagnInfor");
 }
 
 /// A platform whose Base Variants mix `.json` and `.postcard` files loads
@@ -158,7 +192,10 @@ fn postcard_dir_source_reads() {
     let src = McdSource::dir(root);
     assert!(src.file_exists("Routing/VW37X/routing.postcard"));
     let addr = RoutingCache::new().get(&src, "VW37X", "BV_X");
-    assert_eq!(addr, CanAddresses { tx: 0x713, rx: 0x77D, ..Default::default() });
+    assert_eq!(
+        addr,
+        CanAddresses { tx: 0x713, rx: 0x77D, func_tx: Some(0x700), ..Default::default() }
+    );
 }
 
 /// Walk up from the working directory looking for a built artifact.
@@ -211,6 +248,7 @@ fn packed_runtime_zip_loads() {
         for bv in platform.base_variants.values() {
             let b = &bv.name;
             must_load!(format!("{p}/{b} BV-PIDs"), bv.load_bv_pids());
+            must_load!(format!("{p}/{b} BV-FreezeFrame"), bv.load_bv_freezeframe());
             for ev in bv.ev_pids.keys() {
                 must_load!(format!("{p}/{b}/{ev} PIDs"), bv.load_ev_pids(ev));
                 must_load!(format!("{p}/{b}/{ev} DTCs"), bv.load_ev_dtcs(ev));

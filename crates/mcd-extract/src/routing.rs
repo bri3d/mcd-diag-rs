@@ -43,6 +43,9 @@ pub fn extract_routing(
         |(tester_address, ecu)| DoIpAddressing { ecu_address: ecu as u16, tester_address },
     );
 
+    // Target for functionally addressed services (OBD mode 04 and friends).
+    let func_tx = find_param_inherited(project, &layer, "short_name", "CP_CanFuncReqId", 4);
+
     let addresses = match protocol {
         Protocol::Uds => CanAddresses {
             tx: find_param(&layer, "long_name", "CP_CanPhysReqId").unwrap_or(0),
@@ -50,6 +53,7 @@ pub fn extract_routing(
             protocol: Protocol::Uds,
             tp20: None,
             doip,
+            func_tx,
         },
         // The dynamic channel is driven by the destination address; the setup
         // request/response ids go in tx/rx for reference.
@@ -65,12 +69,35 @@ pub fn extract_routing(
                 protocol: Protocol::Kwp2000Tp20,
                 tp20: Some(Tp20Addressing { dest, setup_id, ecu_tx_id }),
                 doip,
+                func_tx,
             }
         }
     };
     Ok(RoutingEntry { bv_name, addresses })
 }
 
+
+/// Resolve a comparam through the layer's parent stack; `CP_CanFuncReqId`
+/// lives on the protocol layer, not the base variant.
+fn find_param_inherited(
+    project: &Project,
+    layer: &Value,
+    key: &str,
+    name: &str,
+    depth: u8,
+) -> Option<u32> {
+    if let Some(v) = find_param(layer, key, name) {
+        return Some(v);
+    }
+    if depth == 0 {
+        return None;
+    }
+    let parents = field(layer, "parent_layers_vector").and_then(Value::as_list)?;
+    parents.iter().filter_map(Value::as_str).find_map(|parent_id| {
+        let parent = project.load_object_by_id(parent_id, LAYER_DATA).ok()?;
+        find_param_inherited(project, &parent, key, name, depth - 1)
+    })
+}
 /// The platform's DoIP tester address (`CP_DoIPLogicalTesterAddress`), read
 /// once from the `PR_UDSOnIP` protocol pool. `None` on a CAN-only platform.
 pub fn extract_doip_tester(project: &Project) -> Option<u16> {

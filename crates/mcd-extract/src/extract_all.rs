@@ -16,7 +16,7 @@ use mcd_schema::{LogicalLink, Protocol, RoutingTable};
 use crate::{
     apply_translated_names, extract_basic_settings, extract_dtcs, extract_freezeframes,
     extract_doip_tester, extract_logical_links, extract_output_tests, extract_patterns,
-    extract_routing,
+    extract_routing, extract_services,
     extract_table_section, plan_base_variant, protocol_layer_data, Project, RoutingEntry,
     SectionFile, Translations, VariantJob, ADAPTATIONS, CODING, MWB,
 };
@@ -30,6 +30,7 @@ const OPT_SECTIONS: &[&str] = &[
     "Patterns",
     "BasicSettings",
     "OutputTests",
+    "Services",
 ];
 
 /// Options for [`run_extract`].
@@ -312,7 +313,7 @@ fn extract_one_job(
     let mut errors: Vec<String> = Vec::new();
     let mut produced: Vec<(&'static str, SectionFile)> = Vec::new();
 
-    let opt_runs: [(&'static str, crate::Result<Option<SectionFile>>); 7] = [
+    let opt_runs: [(&'static str, crate::Result<Option<SectionFile>>); 8] = [
         ("PIDs", extract_table_section(project, protocol, job, MWB)),
         ("Adapts", extract_table_section(project, protocol, job, ADAPTATIONS)),
         ("Coding", extract_table_section(project, protocol, job, CODING)),
@@ -320,6 +321,7 @@ fn extract_one_job(
         ("Patterns", extract_patterns(project, job)),
         ("BasicSettings", extract_basic_settings(project, protocol, job)),
         ("OutputTests", extract_output_tests(project, protocol, job)),
+        ("Services", extract_services(project, protocol, job)),
     ];
     for (dir, result) in opt_runs {
         match result {

@@ -94,6 +94,8 @@ pub fn handle_connect_result(
             state.session.freeze_frames = outcome.freeze_frames.clone();
             state.session.installation = outcome.installation.clone();
             state.session.node_resolver = outcome.node_resolver.clone();
+            state.session.clears = outcome.clears.clone();
+            state.clear_confirm = None;
             state.freeze_frames_for_dtc.clear();
             state.install_raw.clear();
             state.install_rows.clear();
@@ -144,7 +146,7 @@ pub fn handle_connect_result(
     }
 }
 
-fn build_interface(state: &State) -> Result<Interface, String> {
+pub fn build_interface(state: &State) -> Result<Interface, String> {
     match state.interface_kind {
         InterfaceKind::Panda => Ok(Interface::Panda),
         InterfaceKind::J2534 => Ok(Interface::J2534 {
@@ -178,7 +180,7 @@ fn build_interface(state: &State) -> Result<Interface, String> {
 /// Look up CAN addresses for a BV — prefers the extracted `Routing/` JSON,
 /// then a live `Projects/` scan (directory sources only), then ECM defaults
 /// (see `RoutingCache`).
-fn resolve_addresses(state: &State) -> CanAddresses {
+pub fn resolve_addresses(state: &State) -> CanAddresses {
     let (Some(idx), Some(platform), Some(bv)) = (
         state.index.as_ref(),
         state.selected_platform.as_ref(),
@@ -257,20 +259,31 @@ async fn do_connect(
                 None
             }
         });
-    let freeze_frames = detected_ev
-        .as_deref()
-        .and_then(|ev| bv.load_ev_freezeframe(ev))
-        .and_then(|r| match r {
-            Ok(c) => Some(Arc::new(c)),
-            Err(e) => {
-                tracing::warn!("FF load failed: {e}");
-                None
-            }
-        });
+    // EV-then-BV: most ECU variants have no `FF_EV_*` file of their own and
+    // inherit the base variant's freeze-frame definition (see
+    // `load_freezeframe`).  Without the fallback, `0x19 0x06` responses from
+    // e.g. any of the 800-odd VW37X engine variants decode to nothing at all.
+    let freeze_frames = bv.load_freezeframe(detected_ev.as_deref()).and_then(|r| match r {
+        Ok(c) => Some(Arc::new(c)),
+        Err(e) => {
+            tracing::warn!("FF load failed: {e}");
+            None
+        }
+    });
 
     // Gateway-only: empty on every other module, which is how the GUI
     // decides whether to offer the Installation List tab.
     let installation = Some(Arc::new(build_installation_catalog(&mwb, adapts.as_deref())));
+
+    // Fault clears — a base-variant property, resolved at extract time.
+    let clears = match bv.load_services() {
+        Some(Ok(file)) => mcd_db::services::clear_requests(&file),
+        Some(Err(e)) => {
+            tracing::warn!("services load failed: {e}");
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
 
     Ok(ConnectOutcome {
         identification,
@@ -283,6 +296,7 @@ async fn do_connect(
         freeze_frames,
         installation,
         node_resolver,
+        clears,
     })
 }
 

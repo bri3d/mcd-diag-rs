@@ -23,9 +23,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
     let read_btn = button("Read DTCs").on_press_maybe(
         matches!(state.status, Status::Connected | Status::Idle).then_some(Message::ReadDtcs),
     );
-    let clear_btn = button("Clear DTCs").on_press_maybe(
-        matches!(state.status, Status::Connected | Status::Idle).then_some(Message::ClearDtcs),
-    );
+    let clear_controls = clear_controls(state);
     let filter_pick: Element<'_, Message> =
         pick_list(DtcFilter::ALL, Some(state.dtc_filter), Message::DtcFilterChanged)
             .width(Length::Fixed(160.0))
@@ -81,10 +79,67 @@ pub fn view(state: &State) -> Element<'_, Message> {
             }
         }
     }
-    let controls = row![read_btn, clear_btn, filter_pick, text(count_label).size(12)]
+    let controls = row![read_btn, filter_pick, text(count_label).size(12)]
         .spacing(8)
         .align_y(Alignment::Center);
-    column![controls, scrollable(col).height(Length::Fixed(420.0))].spacing(6).into()
+    column![controls, clear_controls, scrollable(col).height(Length::Fixed(420.0))]
+        .spacing(6)
+        .into()
+}
+
+/// The clear buttons this ECU offers, from its service catalog. A functional
+/// clear reaches every module on the bus, so it is staged for confirmation.
+fn clear_controls(state: &State) -> Element<'_, Message> {
+    let ready = matches!(state.status, Status::Connected | Status::Idle);
+    if state.session.clears.is_empty() {
+        if state.session_handle.is_none() {
+            return space::horizontal().into();
+        }
+        return text(
+            "(no fault clear in the database for this module; re-run `just package-data` \
+             if the data set predates the Services section)",
+        )
+        .size(11)
+        .into();
+    }
+    if let Some(idx) = state.clear_confirm {
+        let Some(clear) = state.session.clears.get(idx) else {
+            return space::horizontal().into();
+        };
+        return column![
+            text(format!(
+                "{} ({}) clears the fault memory of every module on the bus, not just this one.",
+                clear.label,
+                hex_bytes(&clear.request),
+            ))
+            .size(12),
+            row![
+                button(text("Confirm clear").size(13))
+                    .on_press_maybe(ready.then_some(Message::ClearDtcs(idx))),
+                button(text("Cancel").size(13)).on_press(Message::CancelClearDtcs),
+            ]
+            .spacing(6),
+        ]
+        .spacing(4)
+        .into();
+    }
+    let mut buttons = row![].spacing(6).align_y(Alignment::Center);
+    for (idx, clear) in state.session.clears.iter().enumerate() {
+        let label = if clear.is_functional() {
+            format!("{} — all modules…", clear.label)
+        } else {
+            clear.label.clone()
+        };
+        let message = if clear.is_functional() {
+            Message::StageClearDtcs(idx)
+        } else {
+            Message::ClearDtcs(idx)
+        };
+        buttons = buttons.push(
+            button(text(label).size(13)).on_press_maybe(ready.then_some(message)),
+        );
+    }
+    buttons.into()
 }
 
 /// Decode an ISO 14229-1 DTC status byte into a short, human label. Bit names
@@ -159,31 +214,97 @@ pub fn read_dtcs(state: &mut State) -> Task<Message> {
     Task::future(async move { Message::DtcReadResult(handle.read_dtcs().await) })
 }
 
-pub fn clear_dtcs(state: &mut State) -> Task<Message> {
+pub fn clear_dtcs(state: &mut State, idx: usize) -> Task<Message> {
+    state.clear_confirm = None;
+    let Some(clear) = state.session.clears.get(idx).cloned() else {
+        state.log("Clear DTCs: no such clear request");
+        return Task::none();
+    };
+    let summary = format!("{} ({})", clear.label, hex_bytes(&clear.request));
+    if clear.is_functional() {
+        return clear_dtcs_functional(state, clear, summary);
+    }
     let Some(handle) = state.session_handle.clone() else {
         state.log("Clear DTCs: not connected");
         return Task::none();
     };
     state.status = Status::ClearingDtcs;
-    state.log("Clearing DTCs via UDS 0x14 FF FF FF…");
-    Task::future(async move { Message::ClearDtcsResult(handle.clear_dtcs().await) })
+    state.log(format!("Clearing fault memory: {summary}…"));
+    Task::future(async move {
+        Message::ClearDtcsResult {
+            result: handle.clear_dtcs(clear.request).await.map(|()| summary),
+            reconnect: false,
+        }
+    })
 }
 
-pub fn handle_dtc_clear(state: &mut State, result: Result<(), String>) -> Task<Message> {
-    match result {
-        Ok(()) => {
-            state.log("DTCs cleared — re-reading to confirm…");
-            // Drop the stale list + freeze frames, then re-read.
-            state.session.dtcs = None;
-            state.freeze_frames_for_dtc.clear();
-            read_dtcs(state)
-        }
+/// A functional clear goes to the bus-wide request id, which the open session
+/// cannot retarget. Release the session, send on a fresh connection,
+/// reconnect.
+fn clear_dtcs_functional(
+    state: &mut State,
+    clear: mcd_db::services::ClearRequest,
+    summary: String,
+) -> Task<Message> {
+    let interface = match crate::connect::build_interface(state) {
+        Ok(i) => i,
         Err(e) => {
-            state.status = Status::Connected;
-            state.log(format!("Clear DTCs failed: {e}"));
-            Task::none()
+            state.log(format!("Clear DTCs: {e}"));
+            return Task::none();
         }
+    };
+    let addr = crate::connect::resolve_addresses(state);
+    let Some(func_tx) = addr.func_tx else {
+        state.log(
+            "Clear DTCs: the routing table has no functional request id — re-run \
+             `just package-data`",
+        );
+        return Task::none();
+    };
+    state.status = Status::ClearingDtcs;
+    state.log(format!(
+        "Clearing fault memory bus-wide: {summary} on 0x{func_tx:X} — closing the session…"
+    ));
+    // Dropping the handle ends the actor; `transport_done` fires once the
+    // hardware is released.
+    state.session_handle = None;
+    let prev_done = state.transport_done.take();
+    let rx = addr.rx;
+    Task::future(async move {
+        if let Some(prev_done) = prev_done {
+            let _ = prev_done.await;
+        }
+        let result = crate::transport::clear_dtcs_functional(interface, func_tx, rx, clear.request)
+            .await
+            .map(|()| summary);
+        Message::ClearDtcsResult { result, reconnect: true }
+    })
+}
+
+pub fn handle_dtc_clear(
+    state: &mut State,
+    result: Result<String, String>,
+    reconnect: bool,
+) -> Task<Message> {
+    let ok = result.is_ok();
+    match result {
+        Ok(summary) => state.log(format!("DTCs cleared via {summary}")),
+        Err(e) => state.log(format!("Clear DTCs failed: {e}")),
     }
+    if reconnect {
+        // Unconditional: the session was released to send the clear, so a
+        // failure would otherwise leave the GUI with no transport.
+        state.log("Reconnecting…");
+        return crate::connect::connect(state);
+    }
+    if !ok {
+        state.status = Status::Connected;
+        return Task::none();
+    }
+    // Drop the stale list + freeze frames, then re-read.
+    state.session.dtcs = None;
+    state.freeze_frames_for_dtc.clear();
+    read_dtcs(state)
 }
 
 pub fn handle_dtc_read(state: &mut State, result: Result<Vec<RawDtcEntry>, String>) -> Task<Message> {
@@ -375,15 +496,21 @@ fn decode_freeze_frame_payload(
                 rows: Vec::new(),
             });
             // No catalog — bail out so we don't misframe the rest.
+            snapshot.error =
+                Some("no freeze-frame schema for this ECU variant or base variant".to_owned());
             break;
         };
         let Some(record) = catalog.lookup(record_id) else {
-            // Unknown record id — we don't know its length to skip past it.
+            // Unknown record id — we don't know its length to skip past it,
+            // so everything after it is unreadable too.
             snapshot.records.push(FreezeFrameRecordRows {
                 record_id,
                 name: format!("unknown record 0x{record_id:02X}"),
                 rows: Vec::new(),
             });
+            snapshot.error = Some(format!(
+                "record 0x{record_id:02X} is not in the freeze-frame schema —                  its length is unknown, so the rest of the response was not decoded"
+            ));
             break;
         };
         let byte_size = record.structure.byte_size.unwrap_or(0) as usize;

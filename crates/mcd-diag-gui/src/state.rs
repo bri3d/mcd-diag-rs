@@ -13,6 +13,7 @@ use mcd_db::installation::{InstallationCatalog, InstallationRow, NodeResolver};
 use mcd_db::model::DidDef;
 use mcd_db::mwb::Mwb;
 use mcd_db::output_tests::OutputTestsFile;
+use mcd_db::services::ClearRequest;
 use mcd_db::routing::RoutingCache;
 
 // ─── Interface kinds ────────────────────────────────────────────────────────
@@ -240,6 +241,9 @@ pub struct EcuSession {
     /// Node → base variant resolver for the connected platform, built from
     /// its routing table. `None` when the platform has no routing table.
     pub node_resolver: Option<Arc<NodeResolver>>,
+    /// Fault clears this base variant implements, most-preferred first.
+    /// Empty when the data set predates the `Services` section.
+    pub clears: Vec<ClearRequest>,
 }
 
 // ─── State ──────────────────────────────────────────────────────────────────
@@ -327,6 +331,9 @@ pub struct State {
     pub login: LoginState,
     /// A write staged by "Write…" and awaiting the explicit confirmation.
     pub write_confirm: Option<WriteConfirm>,
+    /// Index into [`EcuSession::clears`] of a functional clear staged by the
+    /// DTC tab, awaiting confirmation.
+    pub clear_confirm: Option<usize>,
 
     // DTC freeze-frame snapshots, keyed by 24-bit DTC.
     pub freeze_frames_for_dtc: BTreeMap<u32, FreezeFrameSnapshot>,

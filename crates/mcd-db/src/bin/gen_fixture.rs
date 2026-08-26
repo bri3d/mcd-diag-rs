@@ -173,6 +173,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let dtc_count = emit_dtcs(&mut fx, bv, &ev, args.dtc_count)?;
     tracing::info!(dtc_count, "emitted DTCs");
 
+    // The fault clears this BV implements. The adapter's synthetic responder
+    // covers `0x14` but not OBD mode `04`, and interactive lookup is keyed on
+    // the request bytes alone — so a functional clear is answered too.
+    let clear_count = emit_clears(&mut fx, bv);
+    tracing::info!(clear_count, "emitted fault clears");
+
     // ── Write it out ───────────────────────────────────────────────────────
     let out = args
         .out
@@ -292,7 +298,7 @@ fn emit_dtcs(
     fx.response(&resp);
 
     // 0x19 0x06 <DTC> 0xFF — one extended-data (freeze-frame) record each.
-    let catalog = match bv.load_ev_freezeframe(ev) {
+    let catalog = match bv.load_freezeframe(Some(ev)) {
         Some(r) => r.ok(),
         None => None,
     };
@@ -324,6 +330,19 @@ fn emit_dtcs(
 }
 
 // ─── Basic Settings ─────────────────────────────────────────────────────────
+
+/// Emit a positive response for every fault clear in the BV's service catalog.
+fn emit_clears(fx: &mut Fixture, bv: &BaseVariantIndex) -> usize {
+    let Some(Ok(file)) = bv.load_services() else {
+        return 0;
+    };
+    let clears = mcd_db::services::clear_requests(&file);
+    for clear in &clears {
+        fx.request(&clear.request);
+        fx.response(&[clear.request[0] + 0x40]);
+    }
+    clears.len()
+}
 
 /// VW-standard DID `0x0102` — "Basic Settings Status".  The GUI polls it
 /// (`22 01 02`) while a basic-setting routine runs; this is universal across

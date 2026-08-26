@@ -1117,9 +1117,11 @@ pub fn db_layer_data(s: &mut DbStream) -> Result<Value> {
     o.set("env_data_descs_map", env);
     o.set("parent_layers_vector", common::load_ascii_string_vector(s)?);
     o.set("shared_data_parent_layers_vector", common::load_ascii_string_vector(s)?);
+    // ODX PARENT-REF removals, keyed by parent pool id. `unk_map1` is empty
+    // in all known data.
     o.set("not_inherited_dops_map", common::load_string_vector_map(s)?);
     o.set("unk_map1", common::load_string_vector_map(s)?);
-    o.set("unk_map2", common::load_string_vector_map(s)?);
+    o.set("not_inherited_diag_coms_map", common::load_string_vector_map(s)?);
     o.set("not_inherited_glob_neg_responses_map", common::load_string_vector_map(s)?);
     o.set("unit_group_refs_map", common::load_string_to_reference_map(s, false, false, false)?);
     o.set("unit_refs_map", common::load_string_to_reference_map(s, false, false, false)?);

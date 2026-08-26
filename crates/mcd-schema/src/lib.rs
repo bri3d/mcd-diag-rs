@@ -816,6 +816,70 @@ pub struct OutputTest {
     pub control_data: Option<Structure>,
 }
 
+
+// Services
+
+/// A service's `CP_RequestAddrMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Addressing {
+    /// Sent to the ECU's own request id.
+    #[default]
+    Physical,
+    /// Sent to [`CanAddresses::func_tx`]; every module implementing the
+    /// service acts on it.
+    Functional,
+}
+
+/// One diagnostic service a base variant implements, resolved through its
+/// layer stack (`parent_layers_vector` minus each parent's
+/// not-inherited-diag-coms list).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DiagService {
+    /// MCD service short name, e.g. `"DiagnServi_ClearDiagnInfor"`.
+    pub short_name: String,
+    pub long_name: Option<String>,
+    pub long_name_id: Option<String>,
+    #[serde(default)]
+    pub translated_name: Option<String>,
+    /// MCD semantic tag — `"FAULTCLEAR"`, `"FAULTREAD"`, …
+    pub semantic: String,
+    #[serde(default)]
+    pub addressing: Addressing,
+    /// Pool id of the layer that supplied the service, for provenance.
+    pub source_layer: String,
+    /// The request's parameter list.
+    pub request: Option<Structure>,
+    /// The request encoded from its database constants and defaults.
+    /// `None` when a parameter needs a caller-supplied value.
+    #[serde(default, with = "hex_bytes")]
+    pub request_bytes: Option<Vec<u8>>,
+}
+
+impl DiagService {
+    /// ODIS translation, else the MCD long name, else the short name.
+    pub fn display_name(&self) -> &str {
+        self.translated_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(self.long_name.as_deref())
+            .unwrap_or(&self.short_name)
+    }
+}
+
+/// Per-base-variant service catalog — the shape of `Services/…/SVC_<bv>`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct ServicesFile {
+    pub bv_short_name: String,
+    pub services: Vec<DiagService>,
+}
+
+impl ServicesFile {
+    /// Every service carrying `semantic`, in resolution order.
+    pub fn by_semantic<'a>(&'a self, semantic: &'a str) -> impl Iterator<Item = &'a DiagService> {
+        self.services.iter().filter(move |s| s.semantic == semantic)
+    }
+}
+
 // Routing
 
 /// Diagnostic application transport for a base variant.
@@ -880,6 +944,10 @@ pub struct CanAddresses {
     /// DoIP logical addressing; `Some` when the platform has an Ethernet stack.
     #[serde(default)]
     pub doip: Option<DoIpAddressing>,
+    /// `CP_CanFuncReqId` — the functional request id (VW: `0x700`) used by
+    /// [`Addressing::Functional`] services. Responses still arrive on `rx`.
+    #[serde(default, with = "hex_u32_opt")]
+    pub func_tx: Option<u32>,
 }
 
 /// A base variant's `MCD_DB_LOGICAL_LINK` identity, from the platform's
@@ -977,6 +1045,69 @@ mod hex_u16 {
             u16::from_str_radix(body, 16).map_err(serde::de::Error::custom)
         } else {
             u16::deserialize(d)
+        }
+    }
+}
+
+
+/// [`hex_u32`] for an optional id.
+mod hex_u32_opt {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<u32>, s: S) -> Result<S::Ok, S::Error> {
+        match (v, s.is_human_readable()) {
+            (Some(v), true) => s.serialize_some(&format!("0x{v:X}")),
+            (Some(v), false) => s.serialize_some(v),
+            (None, _) => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+        if d.is_human_readable() {
+            let Some(s) = Option::<String>::deserialize(d)? else {
+                return Ok(None);
+            };
+            let body = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(&s);
+            u32::from_str_radix(body, 16).map(Some).map_err(serde::de::Error::custom)
+        } else {
+            Option::<u32>::deserialize(d)
+        }
+    }
+}
+/// serde adapter for an optional raw payload: a `"14FFFFFF"` hex string in
+/// JSON, plain bytes in a binary format.
+mod hex_bytes {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match (v, s.is_human_readable()) {
+            (Some(bytes), true) => {
+                let mut out = String::with_capacity(bytes.len() * 2);
+                for b in bytes {
+                    out.push_str(&format!("{b:02X}"));
+                }
+                s.serialize_some(&out)
+            }
+            (Some(bytes), false) => s.serialize_some(bytes),
+            (None, _) => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        if d.is_human_readable() {
+            let Some(s) = Option::<String>::deserialize(d)? else {
+                return Ok(None);
+            };
+            if s.len() % 2 != 0 {
+                return Err(serde::de::Error::custom("odd-length hex payload"));
+            }
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(serde::de::Error::custom))
+                .collect::<Result<Vec<u8>, _>>()
+                .map(Some)
+        } else {
+            Option::<Vec<u8>>::deserialize(d)
         }
     }
 }
@@ -1087,6 +1218,7 @@ mod tests {
             protocol: Protocol::Kwp2000Tp20,
             tp20: Some(Tp20Addressing { dest: 0x01, setup_id: 0x200, ecu_tx_id: 0x300 }),
             doip: None,
+            func_tx: None,
         };
         let doip = CanAddresses {
             tx: 0x17FC0076,

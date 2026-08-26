@@ -27,6 +27,7 @@ pub const ECM_DEFAULTS: CanAddresses = CanAddresses {
     protocol: Protocol::Uds,
     tp20: None,
     doip: None,
+    func_tx: Some(0x700),
 };
 
 #[derive(Debug, thiserror::Error)]

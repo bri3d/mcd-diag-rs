@@ -37,6 +37,8 @@ pub struct SectionFile {
 pub struct VariantJob {
     /// Base variant name (the output subfolder).
     pub bv_name: String,
+    /// Pool id of the base variant (`0.0.0@BV_*.bv`).
+    pub bv_pool_id: String,
     /// ECU variant name (or the base variant name).
     pub variant_name: String,
     /// Whether this job is the base variant itself.
@@ -136,6 +138,7 @@ pub fn plan_base_variant(project: &Project, bv_pool_id: &str) -> Result<Vec<Vari
 
     let mut jobs = vec![VariantJob {
         bv_name: bv_name.clone(),
+        bv_pool_id: bv_pool_id.to_string(),
         variant_name: bv_name.clone(),
         is_base: true,
         base_layer: Arc::clone(&base_layer),
@@ -146,6 +149,7 @@ pub fn plan_base_variant(project: &Project, bv_pool_id: &str) -> Result<Vec<Vari
         let variant_layer = ecu_variant_layer_data(project, &reference)?;
         jobs.push(VariantJob {
             bv_name: bv_name.clone(),
+            bv_pool_id: bv_pool_id.to_string(),
             variant_name,
             is_base: false,
             base_layer: Arc::clone(&base_layer),

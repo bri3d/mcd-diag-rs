@@ -13,6 +13,7 @@ use mcd_db::installation::{InstallationCatalog, NodeResolver};
 use mcd_db::model::DidDef;
 use mcd_db::mwb::Mwb;
 use mcd_db::output_tests::OutputTestsFile;
+use mcd_db::services::ClearRequest;
 
 use crate::state::{DoIpEntity, DtcFilter, InterfaceKind, RecordKind, Tab};
 
@@ -51,8 +52,18 @@ pub enum Message {
     ReadDtcs,
     DtcReadResult(Result<Vec<RawDtcEntry>, String>),
     DtcFilterChanged(DtcFilter),
-    ClearDtcs,
-    ClearDtcsResult(Result<(), String>),
+    /// Run the fault clear at this index of `EcuSession::clears`.
+    ClearDtcs(usize),
+    /// Stage a functional clear for confirmation — it clears every module on
+    /// the bus.
+    StageClearDtcs(usize),
+    CancelClearDtcs,
+    /// `Ok` names the clear that ran; `reconnect` is set when it went out on
+    /// its own connection and the session must be re-established.
+    ClearDtcsResult {
+        result: Result<String, String>,
+        reconnect: bool,
+    },
 
     DidFilterChanged(String),
 
@@ -143,6 +154,7 @@ pub struct ConnectOutcome {
     pub freeze_frames: Option<Arc<FreezeFrameCatalog>>,
     pub installation: Option<Arc<InstallationCatalog>>,
     pub node_resolver: Option<Arc<NodeResolver>>,
+    pub clears: Vec<ClearRequest>,
 }
 
 #[derive(Debug, Clone)]

@@ -22,7 +22,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::model::{
     BasicSettingsFile, DidDef, Dtc, EcuVariantPattern, FreezeFrameRecord, OutputTestsFile,
-    RoutingTable,
+    RoutingTable, ServicesFile,
 };
 
 /// Sections copied into the ZIP — everything the GUI reads at runtime.
@@ -37,6 +37,7 @@ pub const SECTIONS: &[&str] = &[
     "OutputTests",
     "Patterns",
     "Routing",
+    "Services",
 ];
 
 /// Encoding of the recognised section files in the output ZIP.
@@ -273,6 +274,7 @@ fn transcode(section: &str, name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         "Patterns" if stem.starts_with("PAT_") => pc!(EcuVariantPattern),
         "BasicSettings" if stem.starts_with("BS_") => pc!(BasicSettingsFile),
         "OutputTests" if stem.starts_with("OT_") => pc!(OutputTestsFile),
+        "Services" if stem.starts_with("SVC_") => pc!(ServicesFile),
         "Routing" if stem == "routing" => pc!(RoutingTable),
         _ => None,
     }

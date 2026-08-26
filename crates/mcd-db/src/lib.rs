@@ -29,6 +29,7 @@ pub mod source;
 pub mod routing;
 pub mod basic_settings;
 pub mod output_tests;
+pub mod services;
 pub mod did_records;
 pub mod adapts;
 pub mod coding;

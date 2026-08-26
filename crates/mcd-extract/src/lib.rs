@@ -12,11 +12,13 @@ mod dtc;
 mod error;
 mod extract_all;
 mod freezeframe;
+mod layer_stack;
 mod output_tests;
 mod parse_dop;
 mod patterns;
 mod project;
 mod routing;
+mod services;
 mod table_refs;
 mod table_service;
 mod translations;
@@ -46,5 +48,7 @@ pub use routing::{extract_doip_tester, extract_routing, RoutingEntry};
 pub use routing::extract_logical_links;
 /// Extract the Basic Settings routines of one variant.
 pub use basic_settings::extract_variant as extract_basic_settings;
+/// Extract one base variant's semantic-tagged diagnostic services.
+pub use services::extract_variant as extract_services;
 /// Extract the Output Tests of one variant.
 pub use output_tests::extract_variant as extract_output_tests;

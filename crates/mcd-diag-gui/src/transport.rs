@@ -57,8 +57,12 @@ pub enum Command {
     },
     /// Read all stored DTCs (UDS 0x19 0x02 0xFF).
     ReadDtcs(oneshot::Sender<Result<Vec<RawDtcEntry>, String>>),
-    /// Clear all DTCs (UDS 0x14 FF FF FF).
-    ClearDtcs(oneshot::Sender<Result<(), String>>),
+    /// Clear the fault memory with `request` — the bytes this base variant's
+    /// service catalog supplies (see `mcd_db::services`).
+    ClearDtcs {
+        request: Vec<u8>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     /// Read a DTC's extended-data records (UDS 0x19 0x06).
     ReadFreezeFrame {
         dtc_24: u32,
@@ -157,8 +161,8 @@ impl SessionHandle {
         self.dispatch(Command::ReadDtcs).await?
     }
 
-    pub async fn clear_dtcs(&self) -> Result<(), String> {
-        self.dispatch(Command::ClearDtcs).await?
+    pub async fn clear_dtcs(&self, request: Vec<u8>) -> Result<(), String> {
+        self.dispatch(|reply| Command::ClearDtcs { request, reply }).await?
     }
 
     pub async fn read_freeze_frame(&self, dtc_24: u32) -> Result<Vec<u8>, String> {
@@ -542,8 +546,8 @@ async fn run_loop<T: TransportLayer>(transport: &T, mut rx: mpsc::Receiver<Comma
             Command::ReadDtcs(reply) => {
                 let _ = reply.send(uds_read_dtcs(transport).await);
             }
-            Command::ClearDtcs(reply) => {
-                let _ = reply.send(uds_clear_dtcs(transport).await);
+            Command::ClearDtcs { request, reply } => {
+                let _ = reply.send(uds_clear_dtcs(transport, &request).await);
             }
             Command::ReadFreezeFrame { dtc_24, reply } => {
                 let _ = reply.send(uds_read_freeze_frame(transport, dtc_24).await);
@@ -698,20 +702,70 @@ async fn uds_read_dtcs<T: TransportLayer>(transport: &T) -> Result<Vec<RawDtcEnt
     Ok(out)
 }
 
-async fn uds_clear_dtcs<T: TransportLayer>(transport: &T) -> Result<(), String> {
+/// Clear the fault memory. Which request applies — `14 FF FF FF`,
+/// `14 FF FF 33` or OBD mode `04` — comes from the base variant's resolved
+/// layer stack, so nothing is probed here.
+async fn uds_clear_dtcs<T: TransportLayer>(transport: &T, request: &[u8]) -> Result<(), String> {
     let uds = UDSClient::new(transport);
     uds.diagnostic_session_control(0x03)
         .await
         .map_err(|e| e.to_string())?;
-    // 0x14 FF FF FF — ClearDiagnosticInformation, groupOfDTC = all DTCs.
-    uds.request(
-        ServiceIdentifier::ClearDiagnosticInformation as u8,
-        None,
-        Some(&[0xFF, 0xFF, 0xFF]),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(())
+    send_clear(&uds, request).await
+}
+
+async fn send_clear<T: TransportLayer>(uds: &UDSClient<'_, T>, request: &[u8]) -> Result<(), String> {
+    let (sid, data) = request.split_first().ok_or("empty clear request")?;
+    uds.request(*sid, None, (!data.is_empty()).then_some(data))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Send a functionally addressed clear on its own connection.
+///
+/// Not on the open session: a hardware ISO 15765 channel fixes its id pair at
+/// open. The caller drops the session first and reconnects after.
+pub async fn clear_dtcs_functional(
+    interface: Interface,
+    func_tx: u32,
+    rx: u32,
+    request: Vec<u8>,
+) -> Result<(), String> {
+    let mut config =
+        IsoTPConfig::new_from_tx_rx(0, Identifier::from(func_tx), Identifier::from(rx));
+    config.timeout = Duration::from_secs(2);
+
+    match interface {
+        // A DoIP entity routes by logical address; `func_tx` is a CAN id.
+        Interface::DoIp { .. } => Err("DoIP has no functional CAN address; \
+             this clear can only be sent over CAN"
+            .into()),
+        #[cfg(feature = "j2534")]
+        Interface::J2534 { dll, bitrate, native_isotp: true } => {
+            let bitrate_cfg = automotive::can::bitrate::BitrateBuilder::new::<
+                automotive::j2534::J2534CanAdapter,
+            >()
+            .bitrate(bitrate)
+            .build()
+            .map_err(|e| e.to_string())?;
+            let transport = automotive::j2534::J2534NativeIsoTpTransport::new(
+                dll.as_deref(),
+                bitrate_cfg,
+                config,
+            )
+            .map_err(|e| e.to_string())?;
+            let result = send_clear(&UDSClient::new(&transport), &request).await;
+            let _ = tokio::task::spawn_blocking(move || drop(transport)).await;
+            result
+        }
+        other => {
+            let adapter = build_can_adapter(&other)?;
+            let isotp = IsoTPAdapter::new(&adapter, config);
+            let result = send_clear(&UDSClient::new(&isotp), &request).await;
+            let _ = tokio::task::spawn_blocking(move || drop(adapter)).await;
+            result
+        }
+    }
 }
 
 async fn uds_read_freeze_frame<T: TransportLayer>(

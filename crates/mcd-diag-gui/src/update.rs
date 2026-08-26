@@ -171,8 +171,18 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.dtc_filter = f;
             Task::none()
         }
-        Message::ClearDtcs => dtcs::clear_dtcs(state),
-        Message::ClearDtcsResult(r) => dtcs::handle_dtc_clear(state, r),
+        Message::ClearDtcs(idx) => dtcs::clear_dtcs(state, idx),
+        Message::StageClearDtcs(idx) => {
+            state.clear_confirm = Some(idx);
+            Task::none()
+        }
+        Message::CancelClearDtcs => {
+            state.clear_confirm = None;
+            Task::none()
+        }
+        Message::ClearDtcsResult { result, reconnect } => {
+            dtcs::handle_dtc_clear(state, result, reconnect)
+        }
 
         Message::DidFilterChanged(s) => {
             state.did_filter = s;
