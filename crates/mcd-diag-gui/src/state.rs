@@ -54,6 +54,9 @@ pub struct DoIpEntity {
     pub host: String,
     pub vin: String,
     pub logical_address: u16,
+    /// Local interface address the announcement came back on. A connect binds
+    /// it, so a host with several link-local NICs still reaches this entity.
+    pub local: Option<std::net::IpAddr>,
 }
 
 impl std::fmt::Display for DoIpEntity {

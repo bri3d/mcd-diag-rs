@@ -427,7 +427,7 @@ async fn actor_doip(
     rx: mpsc::Receiver<Command>,
     init: oneshot::Sender<Result<(), String>>,
 ) {
-    let Interface::DoIp { host, port } = interface else {
+    let Interface::DoIp { host, port, local } = interface else {
         return reject(init, "not a DoIP interface".into());
     };
     let Some(doip) = addr.doip else {
@@ -443,6 +443,7 @@ async fn actor_doip(
         port,
         tester_address: doip.tester_address,
         timeout: DOIP_TIMEOUT,
+        local_address: local,
         ..DoIpConfig::new(host, doip.ecu_address)
     };
     let transport = match DoIpTransport::open(config).await {
@@ -465,6 +466,7 @@ pub async fn discover_doip() -> Result<Vec<crate::state::DoIpEntity>, String> {
             host: a.source.ip().to_string(),
             vin: a.vin,
             logical_address: a.logical_address,
+            local: a.local,
         })
         .collect())
 }

@@ -164,7 +164,18 @@ pub fn build_interface(state: &State) -> Result<Interface, String> {
             if host.is_empty() {
                 Err("DoIP interface needs an entity host — scan, or type one".into())
             } else {
-                format!("doip:{host}").parse()
+                // The scan is the only thing that knows which NIC the entity
+                // answered on, and on a host with several link-local
+                // interfaces the routing table's pick is a coin flip. A
+                // hand-typed host that no scan found leaves it to the routes.
+                let bind = state
+                    .doip_entities
+                    .iter()
+                    .find(|e| e.host == host)
+                    .and_then(|e| e.local)
+                    .map(|a| format!("@{a}"))
+                    .unwrap_or_default();
+                format!("doip:{host}{bind}").parse()
             }
         }
         InterfaceKind::Fake => {

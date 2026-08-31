@@ -351,11 +351,12 @@ checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
 [[package]]
 name = "automotive"
 version = "0.4.1"
-source = "git+https://github.com/bri3d/automotive?branch=doip#0eb74d6fd4ada54cd50c38163c4fa76011026c98"
+source = "git+https://github.com/bri3d/automotive?branch=doip#6fdb7de70d51fdaa48343947b834351683ade7e1"
 dependencies = [
  "async-stream",
  "bstr",
  "hex",
+ "if-addrs",
  "libloading",
  "rusb",
  "strum",
@@ -1038,7 +1039,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1699,6 +1700,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 
 [[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1993,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2011,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-db"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "mcd-schema",
@@ -2030,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-diag-gui"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "automotive",
@@ -2047,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-extract"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "csv",
  "mcd-objects",
@@ -2063,7 +2074,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-objects"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "mcd-pbl",
  "mcd-strings",
@@ -2072,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-pack-gui"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "iced",
@@ -2089,7 +2100,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-pbl"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "thiserror 2.0.18",
@@ -2097,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-schema"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "postcard",
  "serde",
@@ -2106,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-strings"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "thiserror 2.0.18",
@@ -2184,7 +2195,7 @@ dependencies = [
 [[package]]
 name = "mqb-isotp"
 version = "0.1.0"
-source = "git+https://github.com/bri3d/mqb-flash-rs#1cc4a33210216ea75c27b549158946ab4a99ae4c"
+source = "git+https://github.com/bri3d/mqb-flash-rs#67f5c26d4dfdb2fc9ba260073fe28e426aa42494"
 dependencies = [
  "automotive",
 ]
@@ -2192,7 +2203,7 @@ dependencies = [
 [[package]]
 name = "mqb-modules"
 version = "0.1.0"
-source = "git+https://github.com/bri3d/mqb-flash-rs#1cc4a33210216ea75c27b549158946ab4a99ae4c"
+source = "git+https://github.com/bri3d/mqb-flash-rs#67f5c26d4dfdb2fc9ba260073fe28e426aa42494"
 dependencies = [
  "aes",
  "cbc",
@@ -2203,7 +2214,7 @@ dependencies = [
 [[package]]
 name = "mqb-transport"
 version = "0.1.0"
-source = "git+https://github.com/bri3d/mqb-flash-rs#1cc4a33210216ea75c27b549158946ab4a99ae4c"
+source = "git+https://github.com/bri3d/mqb-flash-rs#67f5c26d4dfdb2fc9ba260073fe28e426aa42494"
 dependencies = [
  "automotive",
  "mqb-isotp",
@@ -3138,7 +3149,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3151,7 +3162,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3561,7 +3572,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4370,7 +4381,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
