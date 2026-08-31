@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.88"
 license = "BSD-3-Clause"
@@ -21,10 +21,13 @@ mcd-strings = { path = "crates/mcd-strings" }
 mcd-objects = { path = "crates/mcd-objects" }
 mcd-schema  = { path = "crates/mcd-schema" }
 mcd-extract = { path = "crates/mcd-extract" }
+mcd-flash   = { path = "crates/mcd-flash" }
 
 # Shared crates from the public mqb-flash-rs repo.
 mqb-transport = { git = "https://github.com/bri3d/mqb-flash-rs" }
 mqb-modules   = { git = "https://github.com/bri3d/mqb-flash-rs" }
+mqb-sa2       = { git = "https://github.com/bri3d/mqb-flash-rs" }
+mqb-frf       = { git = "https://github.com/bri3d/mqb-flash-rs" }
 
 # External
 automotive  = { version = "0.4", default-features = false, features = ["panda"] }
@@ -44,6 +47,8 @@ indicatif   = "0.18"
 rayon       = "1"
 csv         = "1"
 mimalloc    = "0.1"
+roxmltree   = "0.21"
+hex         = "0.4"
 
 # VW TP2.0 and DoIP support live on the bri3d/automotive `doip` branch (which
 # builds on `tp20`) until upstreamed. Patch crates-io so the direct dependency

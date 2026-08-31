@@ -36,7 +36,10 @@ pub use crate::model::{BasicSettingsFile, Routine};
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
     #[error("I/O error reading {path}: {source}")]
-    Io { path: String, source: std::io::Error },
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("parse error in {path}: {source}")]
     Parse { path: String, source: DecodeError },
 }
@@ -62,7 +65,9 @@ pub fn parse_basic_settings(bytes: &[u8], label: &str) -> Result<BasicSettingsFi
 
 /// All `BS_<ev>.json` files in `<mcd_root>/BasicSettings/<platform>/<bv>/`,
 /// keyed by EV short name (the JSON's `ev_short_name`, not the file stem).
-pub fn load_basic_settings_dir(dir: &Path) -> Result<BTreeMap<String, BasicSettingsFile>, LoadError> {
+pub fn load_basic_settings_dir(
+    dir: &Path,
+) -> Result<BTreeMap<String, BasicSettingsFile>, LoadError> {
     let entries = fs::read_dir(dir).map_err(|e| LoadError::Io {
         path: dir.display().to_string(),
         source: e,
@@ -70,7 +75,10 @@ pub fn load_basic_settings_dir(dir: &Path) -> Result<BTreeMap<String, BasicSetti
     let mut out = BTreeMap::new();
     for entry in entries.flatten() {
         let p = entry.path();
-        if !matches!(p.extension().and_then(|s| s.to_str()), Some("json") | Some(POSTCARD_EXT)) {
+        if !matches!(
+            p.extension().and_then(|s| s.to_str()),
+            Some("json") | Some(POSTCARD_EXT)
+        ) {
             continue;
         }
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");

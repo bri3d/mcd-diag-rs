@@ -22,8 +22,15 @@ impl Pool {
     pub fn open(dir: &Path, pool_id: &str) -> Result<Pool> {
         let key = KeyFile::open(&dir.join(format!("{pool_id}.key")))?;
         let db_path = dir.join(format!("{pool_id}.db"));
-        let db = std::fs::read(&db_path).map_err(|e| PblError::Io { path: db_path, source: e })?;
-        Ok(Pool { pool_id: pool_id.to_string(), key, db })
+        let db = std::fs::read(&db_path).map_err(|e| PblError::Io {
+            path: db_path,
+            source: e,
+        })?;
+        Ok(Pool {
+            pool_id: pool_id.to_string(),
+            key,
+            db,
+        })
     }
 
     pub fn pool_id(&self) -> &str {
@@ -52,19 +59,21 @@ impl Pool {
     pub fn object_at(&self, loc: &Locator) -> Result<Vec<u8>> {
         let pos = loc.file_position as usize;
         let len = loc.compressed_size as usize;
-        let end = pos
-            .checked_add(len)
-            .filter(|&e| e <= self.db.len())
-            .ok_or(PblError::LocatorOutOfRange {
+        let end = pos.checked_add(len).filter(|&e| e <= self.db.len()).ok_or(
+            PblError::LocatorOutOfRange {
                 pos: pos as u64,
                 len: len as u64,
                 db_len: self.db.len(),
-            })?;
+            },
+        )?;
 
         let mut out = Vec::with_capacity(loc.decompressed_size as usize);
         ZlibDecoder::new(&self.db[pos..end])
             .read_to_end(&mut out)
-            .map_err(|e| PblError::Decompress { pos: pos as u64, source: e })?;
+            .map_err(|e| PblError::Decompress {
+                pos: pos as u64,
+                source: e,
+            })?;
         if out.len() != loc.decompressed_size as usize {
             return Err(PblError::SizeMismatch {
                 pos: pos as u64,

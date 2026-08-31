@@ -11,11 +11,11 @@ use serde_json::{json, Value as J};
 use crate::error::Result;
 use crate::project::Project;
 
+pub(crate) use helpers::to_json;
 use helpers::{
     bytes_hex, coeffs, field, fmt_f64, has, perr, polynomial_to_string, req, req_int, req_str,
     strip_e, strip_limit, JMap,
 };
-pub(crate) use helpers::to_json;
 
 /// Build a `{data_type, value}` JSON object from an `MCDValue`, stripping the
 /// `e` from the data type. Used for `default_value` / `constant`.
@@ -48,19 +48,35 @@ fn compu_scale_limits(scale: &Value, coded: &str, physical: &str) -> Result<JMap
     let mut m = JMap::new();
     m.insert(
         "coded_lower_limit".into(),
-        db_limit(req(scale, "lower_limit_as_coded_value")?, coded, "COMPU-SCALE coded LOWER-LIMIT")?,
+        db_limit(
+            req(scale, "lower_limit_as_coded_value")?,
+            coded,
+            "COMPU-SCALE coded LOWER-LIMIT",
+        )?,
     );
     m.insert(
         "coded_upper_limit".into(),
-        db_limit(req(scale, "upper_limit_as_coded_value")?, coded, "COMPU-SCALE coded UPPER-LIMIT")?,
+        db_limit(
+            req(scale, "upper_limit_as_coded_value")?,
+            coded,
+            "COMPU-SCALE coded UPPER-LIMIT",
+        )?,
     );
     m.insert(
         "physical_lower_limit".into(),
-        db_limit(req(scale, "lower_limit")?, physical, "COMPU-SCALE physical LOWER-LIMIT")?,
+        db_limit(
+            req(scale, "lower_limit")?,
+            physical,
+            "COMPU-SCALE physical LOWER-LIMIT",
+        )?,
     );
     m.insert(
         "physical_upper_limit".into(),
-        db_limit(req(scale, "upper_limit")?, physical, "COMPU-SCALE physical UPPER-LIMIT")?,
+        db_limit(
+            req(scale, "upper_limit")?,
+            physical,
+            "COMPU-SCALE physical UPPER-LIMIT",
+        )?,
     );
     Ok(m)
 }
@@ -77,7 +93,11 @@ fn linear_terms(numerator: &[f64], denominator: &[f64]) -> Result<(String, Strin
     let divisor = match denominator.len() {
         0 => "1".to_string(),
         1 => fmt_f64(denominator[0]),
-        n => return Err(perr(format!("denominator should have 0 or 1 values, has {n}"))),
+        n => {
+            return Err(perr(format!(
+                "denominator should have 0 or 1 values, has {n}"
+            )))
+        }
     };
     Ok((offset, factor, divisor))
 }
@@ -88,7 +108,9 @@ pub fn parse_dop(project: &Project, layers: &[Value], dop: &Value) -> Result<J> 
     let mut out = JMap::new();
 
     match object_type {
-        "MCD_DB_PARAMETER" | "MCD_DB_PARAMETER_SIMPLE" => {
+        // MATCHING-REQUEST-PARAM is a parameter object like the others; its
+        // extra fields are read in the `eMATCHING_REQUEST_PARAM` arm below.
+        "MCD_DB_PARAMETER" | "MCD_DB_PARAMETER_SIMPLE" | "MCD_DB_MATCHING_REQUEST_PARAMETER" => {
             parse_parameter(project, layers, dop, &mut out)?;
         }
         "DB_DOP_SIMPLE_BASE" => {
@@ -101,7 +123,11 @@ pub fn parse_dop(project: &Project, layers: &[Value], dop: &Value) -> Result<J> 
             let byte_size = req_int(dop, "byte_size")?;
             out.insert(
                 "byte_size".into(),
-                if byte_size != 0 { J::from(byte_size) } else { J::Null },
+                if byte_size != 0 {
+                    J::from(byte_size)
+                } else {
+                    J::Null
+                },
             );
             let mut params = Vec::new();
             for p in req(dop, "parameters")?.as_list().unwrap_or(&[]) {
@@ -111,9 +137,18 @@ pub fn parse_dop(project: &Project, layers: &[Value], dop: &Value) -> Result<J> 
         }
         "MCD_DB_PARAMETER_STATIC_FIELD" => {
             out.insert("type".into(), "STATIC-FIELD".into());
-            out.insert("fixed_number_of_items".into(), to_json(req(dop, "fixed_number_of_items")?));
-            out.insert("item_byte_size".into(), to_json(req(dop, "item_byte_size")?));
-            out.insert("structure".into(), parse_field_structure(project, layers, dop)?);
+            out.insert(
+                "fixed_number_of_items".into(),
+                to_json(req(dop, "fixed_number_of_items")?),
+            );
+            out.insert(
+                "item_byte_size".into(),
+                to_json(req(dop, "item_byte_size")?),
+            );
+            out.insert(
+                "structure".into(),
+                parse_field_structure(project, layers, dop)?,
+            );
         }
         "MCD_DB_PARAMETER_DYNAMIC_LENGTH_FIELD" => {
             out.insert("type".into(), "DYNAMIC-LENGTH-FIELD".into());
@@ -135,7 +170,10 @@ pub fn parse_dop(project: &Project, layers: &[Value], dop: &Value) -> Result<J> 
             }
             out.insert("determine_number_of_items".into(), determine);
             out.insert("offset".into(), to_json(req(dop, "first_item_offset")?));
-            out.insert("structure".into(), parse_field_structure(project, layers, dop)?);
+            out.insert(
+                "structure".into(),
+                parse_field_structure(project, layers, dop)?,
+            );
         }
         "MCD_DB_PARAMETER_DYNAMIC_ENDMARKER_FIELD" => {
             out.insert("type".into(), "DYNAMIC-ENDMARKER-FIELD".into());
@@ -144,12 +182,21 @@ pub fn parse_dop(project: &Project, layers: &[Value], dop: &Value) -> Result<J> 
                 "determine_termination_parameter".into(),
                 parse_dop(project, layers, &determine_dop)?,
             );
-            out.insert("termination_value".into(), to_json(req(dop, "termination_value")?));
-            out.insert("structure".into(), parse_field_structure(project, layers, dop)?);
+            out.insert(
+                "termination_value".into(),
+                to_json(req(dop, "termination_value")?),
+            );
+            out.insert(
+                "structure".into(),
+                parse_field_structure(project, layers, dop)?,
+            );
         }
         "MCD_DB_PARAMETER_END_OF_PDU_FIELD" => {
             out.insert("type".into(), "END-OF-PDU-FIELD".into());
-            out.insert("structure".into(), parse_field_structure(project, layers, dop)?);
+            out.insert(
+                "structure".into(),
+                parse_field_structure(project, layers, dop)?,
+            );
         }
         "MCD_DB_PARAMETER_MULTIPLEXER" => {
             parse_multiplexer(project, layers, dop, &mut out)?;
@@ -178,12 +225,7 @@ fn parse_field_structure(project: &Project, layers: &[Value], dop: &Value) -> Re
     parse_dop(project, layers, &struct_dop)
 }
 
-fn parse_parameter(
-    project: &Project,
-    layers: &[Value],
-    dop: &Value,
-    out: &mut JMap,
-) -> Result<()> {
+fn parse_parameter(project: &Project, layers: &[Value], dop: &Value, out: &mut JMap) -> Result<()> {
     out.insert("type".into(), "PARAMETER".into());
     out.insert("long_name".into(), to_json(req(dop, "long_name")?));
     out.insert("long_name_id".into(), to_json(req(dop, "long_name_id")?));
@@ -203,7 +245,9 @@ fn parse_parameter(
     let bit_position = req_int(dop, "bit_position")?;
     out.insert("bit_position".into(), J::from(bit_position));
     if !(0..8).contains(&bit_position) {
-        return Err(perr(format!("BIT-POSITION {bit_position} not between 0 and 7")));
+        return Err(perr(format!(
+            "BIT-POSITION {bit_position} not between 0 and 7"
+        )));
     }
 
     let param_type = req_str(dop, "mcd_parameter_type")?;
@@ -247,7 +291,10 @@ fn parse_parameter(
             if !db_object_ref.is_null() {
                 return Err(perr("RESERVED references DOP"));
             }
-            out.insert("dop".into(), parse_dop(project, layers, &reinterpret(dop, true))?);
+            out.insert(
+                "dop".into(),
+                parse_dop(project, layers, &reinterpret(dop, true))?,
+            );
         }
         "eCODED_CONST" => {
             out.insert("parameter_type".into(), "CODED-CONST".into());
@@ -262,7 +309,10 @@ fn parse_parameter(
             if !db_object_ref.is_null() {
                 return Err(perr("CODED-CONST references DOP"));
             }
-            out.insert("dop".into(), parse_dop(project, layers, &reinterpret(dop, false))?);
+            out.insert(
+                "dop".into(),
+                parse_dop(project, layers, &reinterpret(dop, false))?,
+            );
         }
         "ePHYS_CONST" => {
             out.insert("parameter_type".into(), "PHYS-CONST".into());
@@ -310,6 +360,17 @@ fn parse_parameter(
                 "dop".into(),
                 load_referenced_dop_or_error(project, layers, db_object_ref),
             );
+        }
+        // MATCHING-REQUEST-PARAM (MCD-2D V2.2 §7.3.5.4): response only — the
+        // ECU echoes `byte_length` bytes from `request_byte_position`. No DOP.
+        "eMATCHING_REQUEST_PARAM" => {
+            out.insert("parameter_type".into(), "MATCHING-REQUEST-PARAM".into());
+            out.insert(
+                "request_byte_position".into(),
+                to_json(req(dop, "request_byte_position")?),
+            );
+            out.insert("byte_length".into(), to_json(req(dop, "byte_length")?));
+            out.insert("dop".into(), J::Null);
         }
         other => return Err(perr(format!("unknown MCD type: {other}"))),
     }
@@ -462,16 +523,22 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
         if matches!(coded.as_str(), "A_ASCIISTRING" | "A_UTF8STRING") && bl % 8 != 0 {
             out.insert(
                 "#error".into(),
-                J::String(format!("BIT-LENGTH for {coded} must be a multiple of 8, not {bl}")),
+                J::String(format!(
+                    "BIT-LENGTH for {coded} must be a multiple of 8, not {bl}"
+                )),
             );
         }
         if coded == "A_UNICODE2STRING" && bl % 16 != 0 {
-            return Err(perr("BIT-LENGTH for A_UNICODE2STRING must be a multiple of 16"));
+            return Err(perr(
+                "BIT-LENGTH for A_UNICODE2STRING must be a multiple of 16",
+            ));
         }
         if matches!(coded.as_str(), "A_UINT32" | "A_INT32") && !(1..=32).contains(&bl) {
             out.insert(
                 "#error".into(),
-                J::String(format!("BIT-LENGTH for {coded} must be between 1 and 32, not {bl}")),
+                J::String(format!(
+                    "BIT-LENGTH for {coded} must be between 1 and 32, not {bl}"
+                )),
             );
         }
     }
@@ -520,7 +587,9 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
         let pt = req(dop, "physical_type")?;
         let phys_mcd = req_str(pt, "base_data_type_as_mcd_data_type")?;
         if !phys_mcd.starts_with("eA_") {
-            return Err(perr(format!("strange PHYSICAL-TYPE BASE-DATA-TYPE: {phys_mcd}")));
+            return Err(perr(format!(
+                "strange PHYSICAL-TYPE BASE-DATA-TYPE: {phys_mcd}"
+            )));
         }
         let phys = strip_e(phys_mcd).to_string();
         out.insert("physical_base_data_type".into(), J::from(phys.as_str()));
@@ -533,7 +602,11 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
         }
         out.insert(
             "display_radix".into(),
-            if phys == "A_UINT32" { J::from(radix) } else { J::Null },
+            if phys == "A_UINT32" {
+                J::from(radix)
+            } else {
+                J::Null
+            },
         );
         let precision = if req(pt, "is_precision_available")?.as_bool() == Some(true) {
             Some(req_int(pt, "precision")?)
@@ -541,9 +614,14 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
             None
         };
         if precision.is_some() && !matches!(phys.as_str(), "A_FLOAT32" | "A_FLOAT64") {
-            return Err(perr(format!("PRECISION available for non-FLOAT type {phys}")));
+            return Err(perr(format!(
+                "PRECISION available for non-FLOAT type {phys}"
+            )));
         }
-        out.insert("precision".into(), precision.map(J::from).unwrap_or(J::Null));
+        out.insert(
+            "precision".into(),
+            precision.map(J::from).unwrap_or(J::Null),
+        );
         physical = Some(phys);
     }
 
@@ -558,8 +636,14 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
             for k in ["long_name", "long_name_id", "description", "display_name"] {
                 u.insert(k.into(), to_json(req(&unit, k)?));
             }
-            u.insert("factor_si_to_unit".into(), to_json(req(&unit, "factor_si_to_unit")?));
-            u.insert("offset_si_to_unit".into(), to_json(req(&unit, "offset_si_to_unit")?));
+            u.insert(
+                "factor_si_to_unit".into(),
+                to_json(req(&unit, "factor_si_to_unit")?),
+            );
+            u.insert(
+                "offset_si_to_unit".into(),
+                to_json(req(&unit, "offset_si_to_unit")?),
+            );
             let pd = req(&unit, "physical_dimension")?;
             if pd.is_null() {
                 u.insert("si_unit".into(), J::Null);
@@ -592,7 +676,10 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
             if req(&ic, "is_computed")?.as_bool() == Some(true) {
                 return Err(perr("IC should not be computed"));
             }
-            out.insert("internal_constraint".into(), interval_constraint(&ic, &coded, false)?);
+            out.insert(
+                "internal_constraint".into(),
+                interval_constraint(&ic, &coded, false)?,
+            );
         }
     }
 
@@ -605,14 +692,22 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
             let phys = physical
                 .as_deref()
                 .ok_or_else(|| perr("PC without physical type"))?;
-            if !matches!(phys, "A_INT32" | "A_UINT32" | "A_FLOAT32" | "A_FLOAT64" | "A_BYTEFIELD") {
-                return Err(perr(format!("PC only allowed for numerical physical types, not {phys}")));
+            if !matches!(
+                phys,
+                "A_INT32" | "A_UINT32" | "A_FLOAT32" | "A_FLOAT64" | "A_BYTEFIELD"
+            ) {
+                return Err(perr(format!(
+                    "PC only allowed for numerical physical types, not {phys}"
+                )));
             }
             let pc = project.load_object_by_reference(pc_ref)?;
             if req(&pc, "is_computed")?.as_bool() != Some(true) {
                 return Err(perr("PC should be computed"));
             }
-            out.insert("physical_constraint".into(), interval_constraint(&pc, phys, true)?);
+            out.insert(
+                "physical_constraint".into(),
+                interval_constraint(&pc, phys, true)?,
+            );
         }
     }
 
@@ -629,8 +724,14 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
 fn interval_constraint(constraint: &Value, expected: &str, physical: bool) -> Result<J> {
     let interval = req(constraint, "interval")?;
     let mut m = JMap::new();
-    m.insert("lower_limit".into(), interval_limit(interval, "lower", expected, physical)?);
-    m.insert("upper_limit".into(), interval_limit(interval, "upper", expected, physical)?);
+    m.insert(
+        "lower_limit".into(),
+        interval_limit(interval, "lower", expected, physical)?,
+    );
+    m.insert(
+        "upper_limit".into(),
+        interval_limit(interval, "upper", expected, physical)?,
+    );
     let mut scales = Vec::new();
     let scale_constraints = req(constraint, "scale_constraints")?;
     if !physical && scale_constraints.is_null() {
@@ -639,8 +740,14 @@ fn interval_constraint(constraint: &Value, expected: &str, physical: bool) -> Re
     for sc in scale_constraints.as_list().unwrap_or(&[]) {
         let sc_interval = req(sc, "interval")?;
         let mut s = JMap::new();
-        s.insert("lower_limit".into(), interval_limit(sc_interval, "lower", expected, physical)?);
-        s.insert("upper_limit".into(), interval_limit(sc_interval, "upper", expected, physical)?);
+        s.insert(
+            "lower_limit".into(),
+            interval_limit(sc_interval, "lower", expected, physical)?,
+        );
+        s.insert(
+            "upper_limit".into(),
+            interval_limit(sc_interval, "upper", expected, physical)?,
+        );
         let range_info = req_str(sc, "range_info")?;
         s.insert(
             "validity".into(),
@@ -667,7 +774,9 @@ fn interval_limit(interval: &Value, which: &str, expected: &str, physical: bool)
     }
     let dt = req_str(limit_value, "data_type")?;
     if dt != format!("e{expected}") {
-        return Err(perr(format!("constraint limit data type {dt} != e{expected}")));
+        return Err(perr(format!(
+            "constraint limit data type {dt} != e{expected}"
+        )));
     }
     Ok(json!({ "type": ty, "value": to_json(req(limit_value, "value")?) }))
 }
@@ -717,9 +826,15 @@ fn parse_compu_method(
         "eLINEAR" => {
             out.insert("compu_category".into(), "LINEAR".into());
             if scales.len() != 1 {
-                return Err(perr(format!("LINEAR needs exactly one COMPU-SCALE, has {}", scales.len())));
+                return Err(perr(format!(
+                    "LINEAR needs exactly one COMPU-SCALE, has {}",
+                    scales.len()
+                )));
             }
-            out.insert("compu_scale".into(), linear_scale(&scales[0], coded, physical)?);
+            out.insert(
+                "compu_scale".into(),
+                linear_scale(&scales[0], coded, physical)?,
+            );
             check_linear_types(coded, physical, "LINEAR")?;
         }
         "eSCALE_LINEAR" => {
@@ -732,7 +847,10 @@ fn parse_compu_method(
                 list.push(linear_scale(sc, coded, physical)?);
             }
             out.insert("compu_scales".into(), J::Array(list));
-            out.insert("compu_default_value".into(), scale_default_value(default_value)?);
+            out.insert(
+                "compu_default_value".into(),
+                scale_default_value(default_value)?,
+            );
             check_linear_types(coded, physical, "SCALE-LINEAR")?;
         }
         "eSCALE_RAT_FUNC" => {
@@ -749,11 +867,17 @@ fn parse_compu_method(
                     return Err(perr("denominator is 0"));
                 }
                 let mut m = compu_scale_limits(sc, coded, physical)?;
-                m.insert("formula".into(), J::String(format!("({numerator}) / ({denominator})")));
+                m.insert(
+                    "formula".into(),
+                    J::String(format!("({numerator}) / ({denominator})")),
+                );
                 list.push(J::Object(m));
             }
             out.insert("compu_scales".into(), J::Array(list));
-            out.insert("compu_default_value".into(), scale_default_value(default_value)?);
+            out.insert(
+                "compu_default_value".into(),
+                scale_default_value(default_value)?,
+            );
             check_linear_types(coded, physical, "SCALE-RAT-FUNC")?;
         }
         "eTEXTTAB" => {
@@ -804,11 +928,10 @@ fn parse_compu_method(
                 _ => J::Null,
             };
             out.insert("compu_default_value".into(), dv);
-            if !matches!(
-                physical,
-                "A_UNICODE2STRING"
-            ) {
-                return Err(perr(format!("physical type {physical} not allowed for TEXTTABLE")));
+            if !matches!(physical, "A_UNICODE2STRING") {
+                return Err(perr(format!(
+                    "physical type {physical} not allowed for TEXTTABLE"
+                )));
             }
         }
         "eTAB_INTP" => {
@@ -849,7 +972,9 @@ fn check_linear_types(coded: &str, physical: &str, ctx: &str) -> Result<()> {
         return Err(perr(format!("coded type {coded} not allowed for {ctx}")));
     }
     if !ok.contains(&physical) {
-        return Err(perr(format!("physical type {physical} not allowed for {ctx}")));
+        return Err(perr(format!(
+            "physical type {physical} not allowed for {ctx}"
+        )));
     }
     Ok(())
 }
@@ -861,7 +986,10 @@ fn linear_scale(scale: &Value, coded: &str, physical: &str) -> Result<J> {
     let denominator = coeffs(req(rc, "denominator")?);
     let (offset, factor, divisor) = linear_terms(&numerator, &denominator)?;
     let mut m = compu_scale_limits(scale, coded, physical)?;
-    m.insert("formula".into(), J::String(format!("({offset} + (x * {factor})) / {divisor}")));
+    m.insert(
+        "formula".into(),
+        J::String(format!("({offset} + (x * {factor})) / {divisor}")),
+    );
     Ok(J::Object(m))
 }
 
@@ -891,13 +1019,18 @@ fn parse_multiplexer(
     let switch_dop = project.load_object_by_reference(req(switch_key, "dop_base_ref")?)?;
     let mut switch = parse_dop(project, layers, &switch_dop)?;
     if let J::Object(m) = &mut switch {
-        m.insert("byte_position".into(), to_json(req(switch_key, "byte_position")?));
+        m.insert(
+            "byte_position".into(),
+            to_json(req(switch_key, "byte_position")?),
+        );
         if m.get("diag_coded_type").and_then(J::as_str) != Some("STANDARD-LENGTH-TYPE") {
             return Err(perr("SWITCH-KEY DOP must be STANDARD-LENGTH-TYPE"));
         }
         let bit = req_int(switch_key, "bit_position")?;
         if !(0..8).contains(&bit) {
-            return Err(perr(format!("SWITCH-KEY BIT-POSITION {bit} not between 0 and 7")));
+            return Err(perr(format!(
+                "SWITCH-KEY BIT-POSITION {bit} not between 0 and 7"
+            )));
         }
         m.insert("bit_position".into(), J::from(bit));
     }
@@ -1002,7 +1135,10 @@ fn parse_dtc(project: &Project, dop: &Value, out: &mut JMap) -> Result<()> {
     out.insert("compu_category".into(), "IDENTICAL".into());
 
     let mut dtcs = Vec::new();
-    for entry in req(dop, "diag_trouble_codes_ref_map")?.as_list().unwrap_or(&[]) {
+    for entry in req(dop, "diag_trouble_codes_ref_map")?
+        .as_list()
+        .unwrap_or(&[])
+    {
         let dtc = project.load_object_by_reference(req(entry, "reference")?)?;
         if req_str(&dtc, "#OBJECT_TYPE")? != "MCD_DB_DIAG_TROUBLE_CODE" {
             return Err(perr("referenced object is not a DTC"));
@@ -1024,12 +1160,7 @@ fn parse_dtc(project: &Project, dop: &Value, out: &mut JMap) -> Result<()> {
     Ok(())
 }
 
-fn parse_table_key(
-    project: &Project,
-    layers: &[Value],
-    dop: &Value,
-    out: &mut JMap,
-) -> Result<()> {
+fn parse_table_key(project: &Project, layers: &[Value], dop: &Value, out: &mut JMap) -> Result<()> {
     out.insert("type".into(), "TABLE-KEY".into());
     out.insert("name".into(), to_json(req(dop, "short_name")?));
     out.insert("byte_position".into(), to_json(req(dop, "byte_position")?));
@@ -1073,11 +1204,21 @@ fn parse_table_key(
         }
         other => return Err(perr(format!("unexpected table key BIT-LENGTH: {other:?}"))),
     }
-    out.insert("bit_length".into(), parsed.get("bit_length").cloned().unwrap_or(J::Null));
-    out.insert("endianness".into(), parsed.get("endianness").cloned().unwrap_or(J::Null));
+    out.insert(
+        "bit_length".into(),
+        parsed.get("bit_length").cloned().unwrap_or(J::Null),
+    );
+    out.insert(
+        "endianness".into(),
+        parsed.get("endianness").cloned().unwrap_or(J::Null),
+    );
 
     let mut keys = Vec::new();
-    for scale in parsed.get("compu_scales").and_then(J::as_array).unwrap_or(&Vec::new()) {
+    for scale in parsed
+        .get("compu_scales")
+        .and_then(J::as_array)
+        .unwrap_or(&Vec::new())
+    {
         let lower = scale.get("lower_limit");
         let upper = scale.get("upper_limit");
         if lower != upper {
@@ -1085,8 +1226,14 @@ fn parse_table_key(
         }
         let mut k = JMap::new();
         k.insert("key_value".into(), lower.cloned().unwrap_or(J::Null));
-        k.insert("long_name".into(), scale.get("long_name").cloned().unwrap_or(J::Null));
-        k.insert("long_name_id".into(), scale.get("long_name_id").cloned().unwrap_or(J::Null));
+        k.insert(
+            "long_name".into(),
+            scale.get("long_name").cloned().unwrap_or(J::Null),
+        );
+        k.insert(
+            "long_name_id".into(),
+            scale.get("long_name_id").cloned().unwrap_or(J::Null),
+        );
         keys.push(J::Object(k));
     }
     out.insert("keys".into(), J::Array(keys));
@@ -1100,7 +1247,10 @@ fn parse_table_struct(
     out: &mut JMap,
 ) -> Result<()> {
     out.insert("type".into(), "TABLE-STRUCT".into());
-    out.insert("key_parameter_name".into(), to_json(req(dop, "key_param_short_name")?));
+    out.insert(
+        "key_parameter_name".into(),
+        to_json(req(dop, "key_param_short_name")?),
+    );
     out.insert("byte_position".into(), to_json(req(dop, "byte_position")?));
     out.insert("bit_position".into(), to_json(req(dop, "bit_position")?));
 
@@ -1119,9 +1269,7 @@ fn parse_table_struct(
             return Err(perr("table entry parameter is not MCD_DB_PARAMETER"));
         }
         let row = parse_dop(project, layers, parameter)?;
-        if row.get("long_name").and_then(J::as_str)
-            != req(entry, "map_key")?.as_str()
-        {
+        if row.get("long_name").and_then(J::as_str) != req(entry, "map_key")?.as_str() {
             return Err(perr("table row long_name does not match table key"));
         }
         rows.push(row);

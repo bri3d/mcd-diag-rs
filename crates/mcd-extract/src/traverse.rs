@@ -89,7 +89,8 @@ pub fn protocol_layer_data(project: &Project) -> Result<Vec<Value>> {
 /// `(name, reference)` pairs of every ECU variant referenced by a base variant.
 fn ecu_variant_map(db_project_data: &Value) -> Vec<(String, Value)> {
     let mut map = Vec::new();
-    if let Some(coll) = field(db_project_data, "ecu_variant_ref_collection").and_then(Value::as_list)
+    if let Some(coll) =
+        field(db_project_data, "ecu_variant_ref_collection").and_then(Value::as_list)
     {
         for item in coll {
             let name = field(item, "name").and_then(Value::as_str);
@@ -111,7 +112,9 @@ fn ecu_variant_layer_data(project: &Project, ev_reference: &Value) -> Result<Val
     let location_refs = req(req(&ev, "ecu")?, "location_refs")?
         .as_list()
         .ok_or_else(|| perr("ecu.location_refs is not a list"))?;
-    let first = location_refs.first().ok_or_else(|| perr("ecu.location_refs is empty"))?;
+    let first = location_refs
+        .first()
+        .ok_or_else(|| perr("ecu.location_refs is empty"))?;
     let access_key = req(req(first, "reference")?, "access_key")?;
     if let Some(layer_data_object_id) =
         field(access_key, "layer_data_object_id").and_then(Value::as_str)
@@ -122,7 +125,9 @@ fn ecu_variant_layer_data(project: &Project, ev_reference: &Value) -> Result<Val
     // own `EV_*.ev` pool instead of inside the base variant's `.bv` pool. The
     // access key then names that pool rather than an object within this one,
     // and the variant's layer data is the pool's own `LAYER_DATA` object.
-    let ev_pool_id = field(access_key, "pool_id").and_then(Value::as_str).unwrap_or(pool_id);
+    let ev_pool_id = field(access_key, "pool_id")
+        .and_then(Value::as_str)
+        .unwrap_or(pool_id);
     project.load_object_by_id(ev_pool_id, LAYER_DATA)
 }
 

@@ -88,6 +88,9 @@ pub fn pack_data(
         }
     }
 
+    // No-op if the host already configured rayon (CLI `--jobs`, packager GUI).
+    let pool = crate::topology::configure_global_pool(None);
+
     let mut jobs: Vec<FileJob> = Vec::new();
     for &section in SECTIONS {
         let dir = mcd_root.join(section);
@@ -101,6 +104,7 @@ pub fn pack_data(
     tracing::info!(
         files = jobs.len(),
         threads = rayon::current_num_threads(),
+        pool = %pool,
         format = ?format,
         "packing"
     );
@@ -200,7 +204,12 @@ struct Writer<'a> {
 const PROGRESS_STEP: u64 = 1000;
 
 impl<'a> Writer<'a> {
-    fn add(&mut self, name: &str, bytes: &[u8], opts: SimpleFileOptions) -> Result<(), Box<dyn Error>> {
+    fn add(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        opts: SimpleFileOptions,
+    ) -> Result<(), Box<dyn Error>> {
         self.zw.start_file(name, opts)?;
         self.zw.write_all(bytes)?;
         self.written += 1;
@@ -232,7 +241,12 @@ fn collect_files(
         if ft.is_dir() {
             collect_files(&entry.path(), &child_rel, section, jobs)?;
         } else if ft.is_file() {
-            jobs.push(FileJob { abs: entry.path(), entry_rel: child_rel, name, section });
+            jobs.push(FileJob {
+                abs: entry.path(),
+                entry_rel: child_rel,
+                name,
+                section,
+            });
         }
     }
     Ok(())
@@ -253,7 +267,9 @@ fn transcode(section: &str, name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
                 Ok(value) => match postcard::to_stdvec(&value) {
                     Ok(packed) => Some(packed),
                     Err(e) => {
-                        tracing::warn!("{section}/{name}: postcard encode failed ({e}); copying as JSON");
+                        tracing::warn!(
+                            "{section}/{name}: postcard encode failed ({e}); copying as JSON"
+                        );
                         None
                     }
                 },

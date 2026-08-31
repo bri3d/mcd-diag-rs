@@ -64,7 +64,12 @@ pub fn view(state: &State) -> Element<'_, Message> {
                 read: None,
             })
             .collect();
-        list_pane(entries, &filter_lc, false, "(no routines extracted for this variant)")
+        list_pane(
+            entries,
+            &filter_lc,
+            false,
+            "(no routines extracted for this variant)",
+        )
     };
     let build_detail = move || match state.selected_routine {
         Some(rid) => routine_detail_view(state, rid),
@@ -73,7 +78,11 @@ pub fn view(state: &State) -> Element<'_, Message> {
 
     list_detail_tab(
         &state.split,
-        filter_bar("name or RID hex", &state.bs_filter, Message::BsFilterChanged),
+        filter_bar(
+            "name or RID hex",
+            &state.bs_filter,
+            Message::BsFilterChanged,
+        ),
         build_list,
         build_detail,
     )
@@ -94,7 +103,10 @@ fn routine_detail_view(state: &State, rid: u32) -> Element<'_, Message> {
     // CODED-CONST / RESERVED).
     if let Some(req) = routine.request.as_ref() {
         for w in value_input_rows(req, &state.routine_inputs, |idx, value| {
-            Message::RoutineInputChanged { param_index: idx, value }
+            Message::RoutineInputChanged {
+                param_index: idx,
+                value,
+            }
         }) {
             col = col.push(w);
         }
@@ -117,17 +129,20 @@ fn routine_detail_view(state: &State, rid: u32) -> Element<'_, Message> {
     col = col.push(workshop_code_row(state));
     col = col.push(security_login_row(state));
 
-    let busy = state.polling_rid.is_some()
-        || matches!(state.routine_run_state, RoutineRunState::Starting);
+    let busy =
+        state.polling_rid.is_some() || matches!(state.routine_run_state, RoutineRunState::Starting);
     let connected = state.session.mwb.is_some();
     let can_start = eligible && connected && !busy;
     let can_stop = state.polling_rid == Some(rid)
-        || matches!(state.routine_run_state, RoutineRunState::Running | RoutineRunState::Starting);
+        || matches!(
+            state.routine_run_state,
+            RoutineRunState::Running | RoutineRunState::Starting
+        );
 
     let start_btn = button(text("Start").size(13))
         .on_press_maybe(can_start.then_some(Message::StartRoutine(rid)));
-    let stop_btn = button(text("Stop").size(13))
-        .on_press_maybe(can_stop.then_some(Message::StopRoutine(rid)));
+    let stop_btn =
+        button(text("Stop").size(13)).on_press_maybe(can_stop.then_some(Message::StopRoutine(rid)));
     col = col.push(row![start_btn, stop_btn].spacing(6));
     col = col.push(text(format!("State: {}", state.routine_run_state.label())).size(12));
 
@@ -139,7 +154,10 @@ fn routine_detail_view(state: &State, rid: u32) -> Element<'_, Message> {
         col = col.push(rule::horizontal(1));
         col = col.push(decoded_table(&state.routine_decode, 12.0));
     }
-    scrollable(col).width(Length::Fill).height(Length::Fill).into()
+    scrollable(col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 // ─── Basic Settings Status (DID 0x0102) ─────────────────────────────────────
@@ -214,7 +232,13 @@ pub fn start_routine(state: &mut State, rid: u32) -> Task<Message> {
     ));
     Task::future(async move {
         let result = handle
-            .routine_call(RoutineControlType::Start, rid as u16, option, login, fingerprint)
+            .routine_call(
+                RoutineControlType::Start,
+                rid as u16,
+                option,
+                login,
+                fingerprint,
+            )
             .await;
         Message::RoutineStartResult(result)
     })
@@ -257,7 +281,10 @@ pub fn handle_routine_start(
         Ok(payload) => {
             state.routine_run_state = RoutineRunState::Running;
             if let Some(bytes) = payload {
-                state.log(format!("Start ack: {} byte(s) of immediate result", bytes.len()));
+                state.log(format!(
+                    "Start ack: {} byte(s) of immediate result",
+                    bytes.len()
+                ));
                 decode_routine_result(state, &bytes);
             }
         }
@@ -300,7 +327,9 @@ pub fn handle_routine_results(
             if status & BASIC_SETTING_FINISHED_MASK != 0 {
                 state.routine_run_state = RoutineRunState::Finished(label.clone());
                 state.polling_rid = None;
-                state.log(format!("Basic setting finished — status 0x{status:02X} ({label})"));
+                state.log(format!(
+                    "Basic setting finished — status 0x{status:02X} ({label})"
+                ));
             } else {
                 state.routine_run_state = RoutineRunState::Running;
             }
@@ -317,7 +346,9 @@ pub fn handle_routine_results(
 fn decode_routine_result(state: &mut State, bytes: &[u8]) {
     state.routine_decode_raw = Some(bytes.to_vec());
     state.routine_decode.clear();
-    let Some(routine) = state.selected_routine_def() else { return };
+    let Some(routine) = state.selected_routine_def() else {
+        return;
+    };
     if let Some(result_struct) = routine.result.as_ref() {
         state.routine_decode = decode_structure_into(result_struct, bytes);
     }

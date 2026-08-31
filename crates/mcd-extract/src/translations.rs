@@ -27,7 +27,9 @@ pub struct Translations {
 impl Translations {
     /// An empty table — every lookup falls back.
     pub fn empty() -> Translations {
-        Translations { map: HashMap::new() }
+        Translations {
+            map: HashMap::new(),
+        }
     }
 
     /// Load a `TRANSLATEDTEXT` CSV export (header row with `TEXTID` / `TEXT`).
@@ -65,7 +67,11 @@ impl Translations {
     pub fn translate(&self, long_name: Option<&str>, fallback: &str) -> String {
         match long_name {
             None | Some(NO_TRANSLATION_ID) => fallback.to_string(),
-            Some(id) => self.map.get(id).cloned().unwrap_or_else(|| fallback.to_string()),
+            Some(id) => self
+                .map
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| fallback.to_string()),
         }
     }
 
@@ -122,9 +128,7 @@ fn plain_text(raw: &str) -> String {
 pub fn apply_translated_names(value: &mut J, translations: &Translations) {
     match value {
         J::Object(map) => {
-            if let Some(name) =
-                translations.lookup(map.get("long_name_id").and_then(J::as_str))
-            {
+            if let Some(name) = translations.lookup(map.get("long_name_id").and_then(J::as_str)) {
                 map.insert("translated_name".into(), J::String(name));
             }
             for child in map.values_mut() {
@@ -159,8 +163,14 @@ mod tests {
     #[test]
     fn lookup_unwraps_xml_and_ignores_the_catch_all() {
         let t = table();
-        assert_eq!(t.lookup(Some("SFT00001")).as_deref(), Some("Engine electronics"));
-        assert_eq!(t.lookup(Some("MAS00635")).as_deref(), Some("available. online"));
+        assert_eq!(
+            t.lookup(Some("SFT00001")).as_deref(),
+            Some("Engine electronics")
+        );
+        assert_eq!(
+            t.lookup(Some("MAS00635")).as_deref(),
+            Some("available. online")
+        );
         assert_eq!(t.lookup(Some(NO_TRANSLATION_ID)), None);
         assert_eq!(t.lookup(Some("SFT99999")), None);
         assert_eq!(t.lookup(None), None);
@@ -180,7 +190,10 @@ mod tests {
         });
         apply_translated_names(&mut v, &table());
         assert_eq!(v["translated_name"], json!("Engine electronics"));
-        assert_eq!(v["dop"]["compu_scales"][0]["translated_name"], json!("available. online"));
+        assert_eq!(
+            v["dop"]["compu_scales"][0]["translated_name"],
+            json!("available. online")
+        );
         // An id with no row leaves the node untouched.
         assert!(v["dop"]["compu_scales"][1].get("translated_name").is_none());
     }

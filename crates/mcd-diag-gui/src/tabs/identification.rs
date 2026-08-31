@@ -9,7 +9,11 @@ use crate::state::State;
 pub fn view(state: &State) -> Element<'_, Message> {
     use iced::widget::table::{self, table};
 
-    let ev = state.session.detected_ev.as_deref().unwrap_or("<not detected>");
+    let ev = state
+        .session
+        .detected_ev
+        .as_deref()
+        .unwrap_or("<not detected>");
     let header = text(format!("Detected ECU variant: {ev}")).size(16);
 
     // `table`, not `grid` — rows are content-sized, not square.

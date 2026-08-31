@@ -14,8 +14,12 @@ use mcd_db::model::DidDef;
 use mcd_db::mwb::Mwb;
 use mcd_db::output_tests::OutputTestsFile;
 use mcd_db::services::ClearRequest;
+use mcd_flash::Progress;
+use mcd_schema::ServicesFile;
 
-use crate::state::{DoIpEntity, DtcFilter, InterfaceKind, RecordKind, Tab};
+use crate::state::{
+    DoIpEntity, DtcFilter, FlashCandidate, FlashGate, InterfaceKind, RecordKind, Tab,
+};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -29,6 +33,7 @@ pub enum Message {
 
     InterfaceKindChanged(InterfaceKind),
     J2534DllChanged(String),
+    StminChanged(String),
     FakePathChanged(String),
     BrowseFakePath,
     FakePathPicked(Option<PathBuf>),
@@ -83,11 +88,18 @@ pub enum Message {
     /// "Log in" pressed — run the 0x27 seed/key handshake.
     SecurityLogin,
     /// Result of the standalone login handshake; `code` is the code tried.
-    SecurityLoginResult { code: u32, result: Result<(), String> },
+    SecurityLoginResult {
+        code: u32,
+        result: Result<(), String>,
+    },
 
     // ── Adapt / Coding write ──
     /// A record's `VALUE` parameter input field changed.
-    RecordInputChanged { kind: RecordKind, param_index: usize, value: String },
+    RecordInputChanged {
+        kind: RecordKind,
+        param_index: usize,
+        value: String,
+    },
     /// The workshop / repair-shop code (DID 0xF198) hex field changed.
     WorkshopCodeChanged(String),
     /// "Write…" pressed — encode the edits and stage them for confirmation.
@@ -96,15 +108,25 @@ pub enum Message {
     ConfirmWriteRecord,
     /// "Cancel" pressed — discard the staged write.
     CancelWriteRecord,
-    WriteRecordResult { kind: RecordKind, did: u32, result: Result<(), String> },
+    WriteRecordResult {
+        kind: RecordKind,
+        did: u32,
+        result: Result<(), String>,
+    },
 
     FetchFreezeFrame(u32),
-    FreezeFrameResult { dtc_24: u32, result: Result<Vec<u8>, String> },
+    FreezeFrameResult {
+        dtc_24: u32,
+        result: Result<Vec<u8>, String>,
+    },
 
     BsFilterChanged(String),
     RoutineSelected(u32),
     /// A `VALUE` request parameter's input field changed.
-    RoutineInputChanged { param_index: usize, value: String },
+    RoutineInputChanged {
+        param_index: usize,
+        value: String,
+    },
     StartRoutine(u32),
     StopRoutine(u32),
     /// Subscription tick — polls the basic-setting status if `polling_rid` is set.
@@ -117,7 +139,10 @@ pub enum Message {
     OtFilterChanged(String),
     OutputTestSelected(u32),
     /// An IO-control-data parameter's input field changed.
-    OtInputChanged { param_index: usize, value: String },
+    OtInputChanged {
+        param_index: usize,
+        value: String,
+    },
     /// "Run" pressed — encode the IO-control-data and send 0x2F …03.
     RunOutputTest(u32),
     /// "Stop" pressed — send 0x2F …00 (returnControlToECU).
@@ -137,7 +162,33 @@ pub enum Message {
     /// module that node names and reconnect to it.
     ConnectToBaseVariant(String),
 
+    // ── Flash ──
+    /// "Pick FRF / ODX…" pressed.
+    BrowseFlashFile,
+    FlashFilePicked(Option<PathBuf>),
+    /// The picked file, decrypted and parsed into flash containers.
+    FlashContainersLoaded(Result<Vec<FlashCandidate>, String>),
+    /// A container row was clicked — index into `State::flash_candidates`.
+    FlashCandidateChosen(usize),
+    /// One of the executor's safety gates was toggled.
+    FlashGateToggled(FlashGate, bool),
+    /// The SecurityAccess level hex field changed.
+    FlashSecurityLevelChanged(String),
+    /// "Flash…" pressed — stage the run for confirmation.
+    StageFlash,
+    CancelFlash,
+    /// "Confirm flash" pressed — send the plan to the ECU.
+    ConfirmFlash,
+    /// One progress report from the running flash.
+    FlashProgress(Progress),
+    /// The flash finished, one way or the other.
+    FlashDone(Result<(), String>),
+
     ClearLog,
+    /// One line from the protocol trace — a PDU, or an `mcd_flash` event.
+    Trace(String),
+    /// The "Protocol log" checkbox.
+    TraceToggled(bool),
 }
 
 /// Result of connecting + reading identification, plus the MCD database
@@ -155,6 +206,7 @@ pub struct ConnectOutcome {
     pub installation: Option<Arc<InstallationCatalog>>,
     pub node_resolver: Option<Arc<NodeResolver>>,
     pub clears: Vec<ClearRequest>,
+    pub services: Option<Arc<ServicesFile>>,
 }
 
 #[derive(Debug, Clone)]

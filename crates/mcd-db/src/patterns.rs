@@ -16,7 +16,10 @@ use crate::model::EcuVariantPattern;
 #[derive(Debug, thiserror::Error)]
 pub enum PatternError {
     #[error("I/O error reading {path}: {source}")]
-    Io { path: String, source: std::io::Error },
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("parse error in {path}: {source}")]
     Parse { path: String, source: DecodeError },
 }
@@ -49,7 +52,10 @@ pub fn load_patterns_for_bv(bv_dir: &Path) -> Result<Vec<EcuVariantPattern>, Pat
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let p = entry.path();
-        if !matches!(p.extension().and_then(|s| s.to_str()), Some("json") | Some(POSTCARD_EXT)) {
+        if !matches!(
+            p.extension().and_then(|s| s.to_str()),
+            Some("json") | Some(POSTCARD_EXT)
+        ) {
             continue;
         }
         if !p
@@ -141,7 +147,10 @@ mod tests {
     fn null_identifier_patterns_parse() {
         let p = patterns();
         assert_eq!(p[0].matching[0].odx_file_identifier, "");
-        assert_eq!(p[0].matching[0].subsystem_part_number.as_deref(), Some("DSNL1T-19J235-AA"));
+        assert_eq!(
+            p[0].matching[0].subsystem_part_number.as_deref(),
+            Some("DSNL1T-19J235-AA")
+        );
     }
 
     /// The false match this guards: an ECU that answers nothing for 0xF19E
@@ -152,8 +161,14 @@ mod tests {
         assert!(match_variant(&p, "", "").is_none());
         assert!(match_variant(&p, "", "001").is_none());
         // A real identifier still matches, and still falls back on version.
-        assert_eq!(match_variant(&p, "EV_ECM00", "001").unwrap().short_name, "EV_Normal");
-        assert_eq!(match_variant(&p, "EV_ECM00", "999").unwrap().short_name, "EV_Normal");
+        assert_eq!(
+            match_variant(&p, "EV_ECM00", "001").unwrap().short_name,
+            "EV_Normal"
+        );
+        assert_eq!(
+            match_variant(&p, "EV_ECM00", "999").unwrap().short_name,
+            "EV_Normal"
+        );
         assert!(match_variant(&p, "EV_Unknown", "001").is_none());
     }
 }

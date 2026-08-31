@@ -19,7 +19,9 @@ fn finish(h: u32) -> u32 {
 pub fn djb2_ascii(s: &str) -> u32 {
     let mut h: u32 = 5381;
     for c in s.chars() {
-        h = h.wrapping_mul(33).wrapping_add(cp1252::encode_char(c) as u32);
+        h = h
+            .wrapping_mul(33)
+            .wrapping_add(cp1252::encode_char(c) as u32);
     }
     finish(h)
 }

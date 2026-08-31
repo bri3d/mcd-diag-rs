@@ -13,7 +13,11 @@ pub struct DbStream<'s> {
 
 impl<'s> DbStream<'s> {
     pub fn new(data: &'s [u8], strings: &'s StringStorage) -> DbStream<'s> {
-        DbStream { data, pos: 0, strings }
+        DbStream {
+            data,
+            pos: 0,
+            strings,
+        }
     }
 
     /// Bytes not yet consumed.
@@ -25,7 +29,11 @@ impl<'s> DbStream<'s> {
     pub fn read(&mut self, n: usize) -> Result<&'s [u8]> {
         let end = self.pos + n;
         if end > self.data.len() {
-            return Err(ObjError::UnexpectedEof { pos: self.pos, need: n, len: self.data.len() });
+            return Err(ObjError::UnexpectedEof {
+                pos: self.pos,
+                need: n,
+                len: self.data.len(),
+            });
         }
         let slice = &self.data[self.pos..end];
         self.pos = end;
@@ -106,8 +114,12 @@ impl<'s> DbStream<'s> {
         if v & 0x8000_0000 != 0 {
             let units = (v & 0x7FFF_FFFF) as usize;
             let bytes = self.read(units * 2)?;
-            let u16s: Vec<u16> =
-                bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let u16s: Vec<u16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
             Ok(Some(String::from_utf16_lossy(&u16s)))
         } else if v != 0 {
             Err(ObjError::NativeStringHash)

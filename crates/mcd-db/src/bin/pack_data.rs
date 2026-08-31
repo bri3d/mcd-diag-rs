@@ -14,8 +14,9 @@ use std::error::Error;
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
-use mimalloc::MiMalloc;
 use mcd_db::pack::{pack_data, Format};
+use mcd_db::topology;
+use mimalloc::MiMalloc;
 
 /// The Windows system allocator serialises threads doing intensive
 /// small-object allocation; `parse` + `to_stdvec` both do.  Per-thread heaps
@@ -35,7 +36,8 @@ struct Args {
     /// Section-file encoding in the output ZIP.
     #[arg(long, value_enum, default_value_t = FormatArg::Postcard)]
     format: FormatArg,
-    /// Worker-thread count (default: one per logical CPU).
+    /// Worker-thread count. Default: all P-cores, all but one E-core, no
+    /// low-power E-cores.
     #[arg(short, long)]
     jobs: Option<usize>,
 }
@@ -65,11 +67,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         .init();
 
     let args = Args::parse();
-    if let Some(n) = args.jobs.filter(|&n| n > 0) {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(n)
-            .build_global()?;
-    }
+    tracing::info!(
+        "worker pool: {}",
+        topology::configure_global_pool(args.jobs)
+    );
 
     pack_data(&args.mcd_root, &args.out, args.format.into(), None)
         .map_err(|e| -> Box<dyn Error> { e.to_string().into() })?;

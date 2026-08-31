@@ -55,14 +55,16 @@ fn scan_all_pools() {
             for (hash, result) in pool.objects() {
                 objects += 1;
                 match result {
-                    Ok(bytes) if bytes.len() < 5 => {
-                        failures.push(format!("{pool_id}: object {hash:#010x} too short ({})", bytes.len()))
-                    }
+                    Ok(bytes) if bytes.len() < 5 => failures.push(format!(
+                        "{pool_id}: object {hash:#010x} too short ({})",
+                        bytes.len()
+                    )),
                     Ok(bytes) => {
                         if !bytes.ends_with(&END_OBJECT) {
                             let tag = u16::from_le_bytes([bytes[0], bytes[1]]);
                             *non_sentinel.entry(tag).or_default() += 1;
-                            if tag == MCD_DB_TABLE_PARAMETER && !bytes.ends_with(&END_NAMED_STREAM) {
+                            if tag == MCD_DB_TABLE_PARAMETER && !bytes.ends_with(&END_NAMED_STREAM)
+                            {
                                 failures.push(format!(
                                     "{pool_id}: object {hash:#010x} (0x00AC) ends with neither sentinel"
                                 ));
@@ -81,13 +83,23 @@ fn scan_all_pools() {
         eprintln!("  FAIL {f}");
     }
 
-    assert!(failures.is_empty(), "{} object(s) failed validation", failures.len());
+    assert!(
+        failures.is_empty(),
+        "{} object(s) failed validation",
+        failures.len()
+    );
     assert!(objects > 0, "scanned zero objects — wrong Input path?");
 
     // Every non-sentinel object must be the known named-stream exception.
-    let unexpected: Vec<u16> =
-        non_sentinel.keys().copied().filter(|&t| t != MCD_DB_TABLE_PARAMETER).collect();
-    assert!(unexpected.is_empty(), "unexpected non-sentinel object types: {unexpected:04x?}");
+    let unexpected: Vec<u16> = non_sentinel
+        .keys()
+        .copied()
+        .filter(|&t| t != MCD_DB_TABLE_PARAMETER)
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "unexpected non-sentinel object types: {unexpected:04x?}"
+    );
 }
 
 fn read_dirs(dir: &Path) -> Vec<PathBuf> {

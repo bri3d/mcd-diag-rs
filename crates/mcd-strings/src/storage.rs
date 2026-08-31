@@ -40,7 +40,10 @@ impl StringStorage {
     /// An empty storage — useful for tests and for objects that carry no
     /// pooled strings.
     pub fn empty() -> StringStorage {
-        StringStorage { ascii: HashMap::new(), unicode: HashMap::new() }
+        StringStorage {
+            ascii: HashMap::new(),
+            unicode: HashMap::new(),
+        }
     }
 
     pub fn ascii(&self, hash: u32) -> Option<&str> {
@@ -87,18 +90,30 @@ impl StringStorage {
 fn read_maybe_gz(dir: &Path, name: &str) -> Result<Vec<u8>> {
     let plain = dir.join(name);
     if plain.is_file() {
-        return std::fs::read(&plain).map_err(|e| StringError::Io { path: plain, source: e });
+        return std::fs::read(&plain).map_err(|e| StringError::Io {
+            path: plain,
+            source: e,
+        });
     }
     let gz = dir.join(format!("{name}.gz"));
     if gz.is_file() {
-        let raw = std::fs::read(&gz).map_err(|e| StringError::Io { path: gz.clone(), source: e })?;
+        let raw = std::fs::read(&gz).map_err(|e| StringError::Io {
+            path: gz.clone(),
+            source: e,
+        })?;
         let mut out = Vec::new();
         GzDecoder::new(&raw[..])
             .read_to_end(&mut out)
-            .map_err(|e| StringError::Io { path: gz, source: e })?;
+            .map_err(|e| StringError::Io {
+                path: gz,
+                source: e,
+            })?;
         return Ok(out);
     }
-    Err(StringError::NotFound { dir: dir.to_path_buf(), name: name.to_string() })
+    Err(StringError::NotFound {
+        dir: dir.to_path_buf(),
+        name: name.to_string(),
+    })
 }
 
 fn rd_u32(buf: &[u8], off: usize, kind: &'static str) -> Result<u32> {
@@ -123,13 +138,19 @@ fn parse_tdb(idx: &[u8], data: &[u8], unicode: bool) -> Result<HashMap<u32, Stri
         let body = offset + 4;
         let byte_len = if unicode { char_count * 2 } else { char_count };
 
-        let chars = data.get(body..body + byte_len).ok_or_else(|| StringError::Malformed {
-            kind,
-            detail: format!("string at offset {offset} ({char_count} chars) runs past .data end"),
-        })?;
+        let chars = data
+            .get(body..body + byte_len)
+            .ok_or_else(|| StringError::Malformed {
+                kind,
+                detail: format!(
+                    "string at offset {offset} ({char_count} chars) runs past .data end"
+                ),
+            })?;
         let s = if unicode {
             let units: Vec<u16> = chars
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
             String::from_utf16_lossy(&units)

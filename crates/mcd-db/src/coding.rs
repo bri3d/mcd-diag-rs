@@ -57,6 +57,9 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].did, 1536);
         assert_eq!(v[0].long_name.as_deref(), Some("VW Coding Value"));
-        assert_eq!(v[0].structure.parameters[0].long_name.as_deref(), Some("Vehicle_type"));
+        assert_eq!(
+            v[0].structure.parameters[0].long_name.as_deref(),
+            Some("Vehicle_type")
+        );
     }
 }

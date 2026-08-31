@@ -70,7 +70,12 @@ fn param_end(p: &Parameter) -> usize {
             let elem = d.child_structure().map(structure_len).unwrap_or(0).max(1);
             bp + elem * repeat_count(d)
         }
-        Some(Dop::Mux { switch_key, cases, default_case, byte_position }) => {
+        Some(Dop::Mux {
+            switch_key,
+            cases,
+            default_case,
+            byte_position,
+        }) => {
             let region = byte_position.map(|v| v as usize).unwrap_or(bp);
             let key_bytes = switch_key
                 .bit_length
@@ -92,7 +97,10 @@ fn param_end(p: &Parameter) -> usize {
 fn repeat_count(d: &Dop) -> usize {
     let declared = match d {
         Dop::EndOfPdu { min_repeats, .. } => min_repeats.unwrap_or(1),
-        Dop::StaticField { fixed_number_of_items, .. } => fixed_number_of_items.unwrap_or(1),
+        Dop::StaticField {
+            fixed_number_of_items,
+            ..
+        } => fixed_number_of_items.unwrap_or(1),
         _ => 1,
     } as usize;
     declared.clamp(1, MAX_ITEMS)
@@ -160,13 +168,19 @@ fn write_leaf_default(
     if bits == 0 || bits > 64 {
         return;
     }
-    let Some(raw) = json_as_u64(value) else { return };
+    let Some(raw) = json_as_u64(value) else {
+        return;
+    };
 
     let nbytes = (bit_position as usize + bits as usize).div_ceil(8);
     if bp + nbytes > buf.len() {
         return;
     }
-    let mask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+    let mask = if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
     let v = (raw & mask) << bit_position as usize;
     let region = &mut buf[bp..bp + nbytes];
     if leaf.is_big_endian() {

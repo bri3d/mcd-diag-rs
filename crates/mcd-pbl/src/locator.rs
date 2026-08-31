@@ -44,12 +44,23 @@ mod tests {
     fn parse_widths() {
         assert_eq!(
             Locator::parse(&[0x10, 0, 0, 0, 0x20, 0x30]).unwrap(),
-            Locator { file_position: 0x10, compressed_size: 0x20, decompressed_size: 0x30 }
+            Locator {
+                file_position: 0x10,
+                compressed_size: 0x20,
+                decompressed_size: 0x30
+            }
         );
         assert_eq!(
             Locator::parse(&[1, 0, 0, 0, 2, 1, 3, 1]).unwrap(),
-            Locator { file_position: 1, compressed_size: 0x102, decompressed_size: 0x103 }
+            Locator {
+                file_position: 1,
+                compressed_size: 0x102,
+                decompressed_size: 0x103
+            }
         );
-        assert!(matches!(Locator::parse(&[0; 7]), Err(PblError::BadLocatorLength(7))));
+        assert!(matches!(
+            Locator::parse(&[0; 7]),
+            Err(PblError::BadLocatorLength(7))
+        ));
     }
 }

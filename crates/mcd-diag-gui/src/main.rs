@@ -15,9 +15,11 @@
 mod connect;
 mod fingerprint;
 mod message;
+mod screen;
 mod security;
 mod state;
 mod tabs;
+mod trace;
 mod transport;
 mod update;
 mod util;
@@ -25,10 +27,15 @@ mod view;
 mod widgets;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use iced::{Element, Subscription, Task};
 use mcd_db::McdIndex;
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio_stream::wrappers::UnboundedReceiverStream;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::Layer as _;
 
 use message::Message;
 use state::State;
@@ -36,22 +43,33 @@ use state::State;
 /// File name of the packed data set the GUI auto-detects next to its exe.
 const DATA_ZIP: &str = "MCD_Data_Output.zip";
 
+/// The protocol trace's receiving end, parked between `main` and the
+/// subscription that drains it.
+static TRACE_RX: OnceLock<Mutex<Option<UnboundedReceiver<String>>>> = OnceLock::new();
+
 fn main() -> iced::Result {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::builder()
-                .with_default_directive("mcd_diag_gui=info".parse().unwrap())
-                .from_env_lossy()
-                .add_directive("wgpu_core=warn".parse().unwrap())
-                .add_directive("wgpu_hal=warn".parse().unwrap())
-                .add_directive("naga=warn".parse().unwrap()),
-        )
+    let console = tracing_subscriber::EnvFilter::builder()
+        .with_default_directive("mcd_diag_gui=info".parse().unwrap())
+        .from_env_lossy()
+        .add_directive("wgpu_core=warn".parse().unwrap())
+        .add_directive("wgpu_hal=warn".parse().unwrap())
+        .add_directive("naga=warn".parse().unwrap());
+    // The pane's own filter, independent of `RUST_LOG` — the flash sequence's
+    // step labels are `debug`.
+    let pane = tracing_subscriber::EnvFilter::new("mcd_flash=debug,mcd_db=info");
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_filter(console))
+        .with(trace::Layer.with_filter(pane))
         .init();
+
+    let _ = TRACE_RX.set(Mutex::new(Some(trace::init())));
 
     iced::application(boot, update_fn, view_fn)
         .title("MCD Diagnostics")
         .subscription(subscription)
-        .window_size((1100.0_f32, 760.0_f32))
+        // Tall enough for the log pane under the tallest tab, but never taller
+        // than the monitor — see `screen`.
+        .window_size((screen::WIDTH, screen::default_height()))
         .run()
 }
 
@@ -100,9 +118,22 @@ fn view_fn(state: &State) -> Element<'_, Message> {
 }
 
 fn subscription(state: &State) -> Subscription<Message> {
-    if state.polling_rid.is_some() {
+    let polling = if state.polling_rid.is_some() {
         iced::time::every(std::time::Duration::from_millis(200)).map(|_| Message::PollRoutineTick)
     } else {
         Subscription::none()
-    }
+    };
+    Subscription::batch([polling, Subscription::run(trace_lines).map(Message::Trace)])
+}
+
+/// The protocol trace, as a stream. Built once by iced; a second call gets a
+/// stream that ends immediately.
+fn trace_lines() -> UnboundedReceiverStream<String> {
+    let taken = TRACE_RX
+        .get()
+        .and_then(|slot| slot.lock().ok().and_then(|mut slot| slot.take()));
+    UnboundedReceiverStream::new(match taken {
+        Some(rx) => rx,
+        None => tokio::sync::mpsc::unbounded_channel().1,
+    })
 }

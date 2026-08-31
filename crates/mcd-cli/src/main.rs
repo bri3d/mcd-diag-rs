@@ -21,7 +21,11 @@ use mcd_objects::{load_object, print_value};
 static GLOBAL: MiMalloc = MiMalloc;
 
 #[derive(Parser)]
-#[command(name = "mcd-extract", version, about = "Extract MCD diagnostic JSON from raw MCD project pools")]
+#[command(
+    name = "mcd-extract",
+    version,
+    about = "Extract MCD diagnostic JSON from raw MCD project pools"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -44,7 +48,8 @@ enum Command {
         /// Restrict to one platform (by directory name) when `input` is a root.
         #[arg(short, long)]
         platform: Option<String>,
-        /// Worker-thread count (default: one per logical CPU).
+        /// Worker-thread count. Default: all P-cores, all but one E-core,
+        /// no low-power E-cores.
         #[arg(short, long)]
         jobs: Option<usize>,
         /// Emit compact JSON instead of pretty-printed.
@@ -75,14 +80,24 @@ enum Command {
 fn main() -> Result<()> {
     init_tracing();
     match Cli::parse().command {
-        Command::Extract { input, out, translations, platform, jobs, compact } => {
-            let errors = cmd_extract(ExtractOptions {
-                input,
-                out,
-                translations,
-                platform,
-                compact,
-            }, jobs)?;
+        Command::Extract {
+            input,
+            out,
+            translations,
+            platform,
+            jobs,
+            compact,
+        } => {
+            let errors = cmd_extract(
+                ExtractOptions {
+                    input,
+                    out,
+                    translations,
+                    platform,
+                    compact,
+                },
+                jobs,
+            )?;
             if errors > 0 {
                 std::process::exit(1);
             }
@@ -98,16 +113,17 @@ fn main() -> Result<()> {
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
 }
 
 fn cmd_extract(opts: ExtractOptions, jobs: Option<usize>) -> Result<usize> {
-    if let Some(n) = jobs.filter(|&n| n > 0) {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(n)
-            .build_global()
-            .context("configure worker thread pool")?;
-    }
+    eprintln!(
+        "worker pool: {}",
+        mcd_db::topology::configure_global_pool(jobs)
+    );
     if opts.translations.is_none() {
         eprintln!("note: no --translations given; DTC descriptions use raw text");
     }
@@ -122,25 +138,23 @@ fn cmd_extract(opts: ExtractOptions, jobs: Option<usize>) -> Result<usize> {
         .progress_chars("##-"),
     );
     let pb_for_cb = pb.clone();
-    let progress = move |phase: ExtractPhase, done: u64, total: u64| {
-        match phase {
-            ExtractPhase::DiscoveringPlatforms => pb_for_cb.set_message("discovering platforms"),
-            ExtractPhase::LoadingTranslations => pb_for_cb.set_message("loading translations"),
-            ExtractPhase::OpeningProjects => pb_for_cb.set_message("opening projects"),
-            ExtractPhase::PlanningJobs => pb_for_cb.set_message("planning jobs"),
-            ExtractPhase::Extracting => {
-                if pb_for_cb.length() != Some(total) {
-                    pb_for_cb.set_length(total);
-                }
-                pb_for_cb.set_position(done);
-                pb_for_cb.set_message("extracting");
+    let progress = move |phase: ExtractPhase, done: u64, total: u64| match phase {
+        ExtractPhase::DiscoveringPlatforms => pb_for_cb.set_message("discovering platforms"),
+        ExtractPhase::LoadingTranslations => pb_for_cb.set_message("loading translations"),
+        ExtractPhase::OpeningProjects => pb_for_cb.set_message("opening projects"),
+        ExtractPhase::PlanningJobs => pb_for_cb.set_message("planning jobs"),
+        ExtractPhase::Extracting => {
+            if pb_for_cb.length() != Some(total) {
+                pb_for_cb.set_length(total);
             }
-            ExtractPhase::WritingIndex => pb_for_cb.set_message("writing index"),
+            pb_for_cb.set_position(done);
+            pb_for_cb.set_message("extracting");
         }
+        ExtractPhase::WritingIndex => pb_for_cb.set_message("writing index"),
     };
 
-    let (stats, errors) = mcd_extract::run_extract(&opts, Some(&progress))
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (stats, errors) =
+        mcd_extract::run_extract(&opts, Some(&progress)).map_err(|e| anyhow::anyhow!("{e}"))?;
     pb.finish_and_clear();
 
     println!(
@@ -166,8 +180,8 @@ fn cmd_dump_pool(pool_path: &Path, out: Option<&Path>) -> Result<()> {
     let (dir, pool_id) = pool_dir_and_stem(pool_path)?;
     let strings = mcd_strings::StringStorage::load(&dir)
         .with_context(|| format!("load string pools from {}", dir.display()))?;
-    let pool = mcd_pbl::Pool::open(&dir, &pool_id)
-        .with_context(|| format!("open pool {pool_id}"))?;
+    let pool =
+        mcd_pbl::Pool::open(&dir, &pool_id).with_context(|| format!("open pool {pool_id}"))?;
 
     let mut hashes: Vec<u32> = pool.hashes().collect();
     hashes.sort_unstable();
@@ -184,8 +198,8 @@ fn cmd_dump_objects(pool_path: &Path, objects: &[String], out: Option<&Path>) ->
     let (dir, pool_id) = pool_dir_and_stem(pool_path)?;
     let strings = mcd_strings::StringStorage::load(&dir)
         .with_context(|| format!("load string pools from {}", dir.display()))?;
-    let pool = mcd_pbl::Pool::open(&dir, &pool_id)
-        .with_context(|| format!("open pool {pool_id}"))?;
+    let pool =
+        mcd_pbl::Pool::open(&dir, &pool_id).with_context(|| format!("open pool {pool_id}"))?;
 
     let mut text = String::new();
     for object_id in objects {
@@ -229,7 +243,10 @@ fn pool_dir_and_stem(pool_path: &Path) -> Result<(PathBuf, String)> {
     if pool_path.extension().and_then(|e| e.to_str()) != Some("db") {
         bail!("expected a pool .db file, got {}", pool_path.display());
     }
-    let dir = pool_path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let dir = pool_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
     let stem = pool_path
         .file_stem()
         .and_then(|s| s.to_str())

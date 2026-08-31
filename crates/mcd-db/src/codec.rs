@@ -43,7 +43,10 @@ pub enum DecodedValue {
     /// space-separated hex string.
     Bytes(Vec<u8>),
     /// TEXTTABLE match, with the underlying numeric code.
-    Enum { code: i64, label: String },
+    Enum {
+        code: i64,
+        label: String,
+    },
     /// Reserved / padding parameter.
     Reserved,
     /// Decode failed; the message explains why.
@@ -77,7 +80,13 @@ impl DecodedValue {
 /// (0x62) and the 2-byte DID echo.
 pub fn decode_did(def: &crate::model::DidDef, data: &[u8]) -> Vec<DecodedRow> {
     let mut out = Vec::new();
-    decode_structure(&def.structure, data, /*depth*/ 0, /*path_prefix*/ "", &mut out);
+    decode_structure(
+        &def.structure,
+        data,
+        /*depth*/ 0,
+        /*path_prefix*/ "",
+        &mut out,
+    );
     out
 }
 
@@ -94,7 +103,12 @@ pub fn decode_structure_into(structure: &Structure, data: &[u8]) -> Vec<DecodedR
 /// keywords from the standard "Routine Status" / "Routine Results" tables.
 pub fn is_terminal_result(rows: &[DecodedRow]) -> bool {
     const TERMINAL_KEYWORDS: [&str; 6] = [
-        "completed", "aborted", "stopped", "finished", "not active", "inactive",
+        "completed",
+        "aborted",
+        "stopped",
+        "finished",
+        "not active",
+        "inactive",
     ];
     rows.iter().any(|r| {
         let DecodedValue::Enum { label, .. } = &r.value else {
@@ -168,6 +182,19 @@ fn decode_parameter(
         return;
     }
 
+    // MATCHING-REQUEST-PARAM: a slice of the request echoed back, with no DOP
+    // — `byte_length` is the whole layout, so emit the bytes.
+    if param.parameter_type.as_deref() == Some("MATCHING-REQUEST-PARAM") {
+        let len = param.byte_length.unwrap_or(0) as usize;
+        let start = byte_pos as usize;
+        let value = match data.get(start..start + len) {
+            Some(slice) => DecodedValue::Bytes(slice.to_vec()),
+            None => DecodedValue::Error("echoed request slice past the end".into()),
+        };
+        out.push(marker_row(depth, path, name, value, byte_pos * 8));
+        return;
+    }
+
     let Some(dop) = param.dop.as_ref() else {
         out.push(marker_row(
             depth,
@@ -182,7 +209,11 @@ fn decode_parameter(
     match dop {
         Dop::Leaf(leaf) => {
             let value = decode_leaf(leaf, data, byte_pos, param.bit_position);
-            let unit = leaf.units.as_ref().and_then(|u| u.label()).map(str::to_string);
+            let unit = leaf
+                .units
+                .as_ref()
+                .and_then(|u| u.label())
+                .map(str::to_string);
             out.push(DecodedRow {
                 depth,
                 path,
@@ -236,7 +267,11 @@ fn decode_parameter(
                 }
             }
         }
-        Dop::StaticField { fixed_number_of_items, item_byte_size, .. } => {
+        Dop::StaticField {
+            fixed_number_of_items,
+            item_byte_size,
+            ..
+        } => {
             let Some(structure) = dop.child_structure() else {
                 out.push(marker_row(
                     depth,
@@ -254,9 +289,7 @@ fn decode_parameter(
                 DecodedValue::Text("(static field)".into()),
                 byte_pos * 8,
             ));
-            let elem_size = item_byte_size
-                .or(structure.byte_size)
-                .unwrap_or(0) as usize;
+            let elem_size = item_byte_size.or(structure.byte_size).unwrap_or(0) as usize;
             let count = fixed_number_of_items.unwrap_or(0) as usize;
             let mut off = byte_pos as usize;
             for i in 0..count {
@@ -304,10 +337,17 @@ fn decode_parameter(
                 decode_structure(structure, &data[off..off + elem_size], depth + 1, &p, out);
                 off += elem_size;
                 i += 1;
-                if i > 256 { break; } // safety
+                if i > 256 {
+                    break;
+                } // safety
             }
         }
-        Dop::Mux { byte_position, switch_key, cases, default_case } => {
+        Dop::Mux {
+            byte_position,
+            switch_key,
+            cases,
+            default_case,
+        } => {
             let key_start = byte_position.unwrap_or(byte_pos) as usize;
             let key = if key_start < data.len() {
                 decode_leaf(switch_key, &data[key_start..], 0, 0)
@@ -333,7 +373,11 @@ fn decode_parameter(
             let chosen = matched.or(default_case.as_deref());
             if let Some(case) = chosen {
                 if let Some(s) = case.structure.as_ref() {
-                    let sub = if key_start < data.len() { &data[key_start..] } else { &[][..] };
+                    let sub = if key_start < data.len() {
+                        &data[key_start..]
+                    } else {
+                        &[][..]
+                    };
                     decode_structure(s, sub, depth + 1, &path, out);
                 }
             }
@@ -360,12 +404,7 @@ fn serde_value_as_i64(v: &serde_json::Value) -> Option<i64> {
 
 // ─── Leaf DOP decode ────────────────────────────────────────────────────────
 
-fn decode_leaf(
-    dop: &LeafDop,
-    data: &[u8],
-    byte_pos: u32,
-    bit_pos: u32,
-) -> DecodedValue {
+fn decode_leaf(dop: &LeafDop, data: &[u8], byte_pos: u32, bit_pos: u32) -> DecodedValue {
     // Strings — read N bytes from byte_pos, length in bits / 8.
     if dop.is_text() {
         let start = byte_pos as usize;
@@ -426,7 +465,11 @@ fn decode_leaf(
         for ch in mask_hex.chars().filter(|c| !c.is_whitespace()) {
             mask = (mask << 4) | (ch.to_digit(16).unwrap_or(0) as u64);
         }
-        if mask != 0 { raw & mask } else { raw }
+        if mask != 0 {
+            raw & mask
+        } else {
+            raw
+        }
     } else {
         raw
     };
@@ -448,11 +491,17 @@ fn apply_compu(dop: &LeafDop, signed: i64, raw: u64) -> DecodedValue {
             for scale in &dop.compu_scales {
                 if scale_matches(scale, signed) {
                     let label = scale.display_name().unwrap_or_default().to_string();
-                    return DecodedValue::Enum { code: signed, label };
+                    return DecodedValue::Enum {
+                        code: signed,
+                        label,
+                    };
                 }
             }
             if let Some(default) = &dop.compu_default_value {
-                return DecodedValue::Enum { code: signed, label: default.clone() };
+                return DecodedValue::Enum {
+                    code: signed,
+                    label: default.clone(),
+                };
             }
             DecodedValue::Int(signed)
         }
@@ -507,7 +556,10 @@ fn scale_limit_i64(v: &serde_json::Value) -> Option<i64> {
         return Some(u as i64);
     }
     let s = v.as_str()?.trim();
-    let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
+    let hex = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
     u64::from_str_radix(hex, 16).ok().map(|u| u as i64)
 }
 
@@ -660,7 +712,11 @@ fn extract_bits(
     // bit_mask values: a 1-bit field at bit_pos=4 with mask=0x01 means
     // "bit 4, LSB-first").  Byte-aligned fields always have bit_pos=0.
     let shift = bit_pos as usize;
-    let mask = if bit_length == 64 { u64::MAX } else { (1u64 << bit_length) - 1 };
+    let mask = if bit_length == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bit_length) - 1
+    };
     Ok((raw >> shift) & mask)
 }
 
@@ -758,7 +814,10 @@ mod tests {
             depth: 0,
             path: "x".into(),
             name: "Routine Status".into(),
-            value: DecodedValue::Enum { code: 0, label: label.into() },
+            value: DecodedValue::Enum {
+                code: 0,
+                label: label.into(),
+            },
             unit: None,
             bit_offset: 0,
             bit_length: None,

@@ -29,18 +29,29 @@ impl Project {
         let dir = dir.into();
         let strings = Arc::new(StringStorage::load(&dir)?);
 
-        let entries = std::fs::read_dir(&dir)
-            .map_err(|e| ExtractError::Io { path: dir.clone(), source: e })?;
+        let entries = std::fs::read_dir(&dir).map_err(|e| ExtractError::Io {
+            path: dir.clone(),
+            source: e,
+        })?;
         let mut pools = HashMap::new();
         for entry in entries {
-            let path = entry.map_err(|e| ExtractError::Io { path: dir.clone(), source: e })?.path();
+            let path = entry
+                .map_err(|e| ExtractError::Io {
+                    path: dir.clone(),
+                    source: e,
+                })?
+                .path();
             if path.extension().is_some_and(|x| x == "db") {
                 let pool_id = path.file_stem().unwrap().to_string_lossy().into_owned();
                 let pool = Pool::open(&dir, &pool_id)?;
                 pools.insert(pool_id, pool);
             }
         }
-        Ok(Project { dir, strings, pools })
+        Ok(Project {
+            dir,
+            strings,
+            pools,
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -108,8 +119,9 @@ impl Project {
     /// Load an object from a `{pool_id, object_id}` reference value.
     pub fn load_object_by_reference(&self, reference: &Value) -> Result<Value> {
         let (pool_id, object_id) = decode_reference(reference)?;
-        let pool_id = pool_id
-            .ok_or_else(|| ExtractError::parse(format!("reference to {object_id} has no pool_id")))?;
+        let pool_id = pool_id.ok_or_else(|| {
+            ExtractError::parse(format!("reference to {object_id} has no pool_id"))
+        })?;
         self.load_object_by_id(pool_id, object_id)
     }
 
@@ -136,7 +148,9 @@ impl Project {
                 }
             }
         }
-        Err(ExtractError::parse(format!("could not find DOP reference: {object_id}")))
+        Err(ExtractError::parse(format!(
+            "could not find DOP reference: {object_id}"
+        )))
     }
 }
 

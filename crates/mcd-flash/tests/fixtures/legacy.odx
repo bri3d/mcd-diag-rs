@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ODX xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="odx.xsd" MODEL-VERSION="2.0.1">
+  <FLASH ID="FL_TEST0001">
+    <SHORT-NAME>FL_TEST0001</SHORT-NAME>
+    <LONG-NAME>Test 0001</LONG-NAME>
+    <ECU-MEMS>
+      <ECU-MEM ID="EMEM_TEST">
+        <SHORT-NAME>EMEM_TEST</SHORT-NAME>
+        <MEM>
+          <SESSIONS>
+            <SESSION ID="EMEM_TEST.SES_TEST">
+              <SHORT-NAME>SES_TEST</SHORT-NAME>
+              <EXPECTED-IDENTS>
+                <EXPECTED-IDENT ID="EMEM_TEST.SES_TEST.EI_Part">
+                  <SHORT-NAME>EI_VWSparePartNumbe</SHORT-NAME>
+                  <LONG-NAME>VW Spare Part Number</LONG-NAME>
+                  <IDENT-VALUES>
+                    <IDENT-VALUE TYPE="A_ASCIISTRING">1K0906259Q </IDENT-VALUE>
+                    <IDENT-VALUE TYPE="A_ASCIISTRING">06K907425J </IDENT-VALUE>
+                  </IDENT-VALUES>
+                </EXPECTED-IDENT>
+              </EXPECTED-IDENTS>
+              <SECURITYS>
+                <SECURITY>
+                  <SECURITY-METHOD TYPE="A_ASCIISTRING">SA2</SECURITY-METHOD>
+                  <FW-SIGNATURE TYPE="A_BYTEFIELD">6803814A10</FW-SIGNATURE>
+                </SECURITY>
+                <SECURITY>
+                  <SECURITY-METHOD TYPE="A_ASCIISTRING">ALFID</SECURITY-METHOD>
+                  <FW-SIGNATURE TYPE="A_BYTEFIELD">014101</FW-SIGNATURE>
+                </SECURITY>
+                <SECURITY>
+                  <SECURITY-METHOD TYPE="A_ASCIISTRING">CRC32</SECURITY-METHOD>
+                  <FW-CHECKSUM TYPE="A_BYTEFIELD">E3B4A48C</FW-CHECKSUM>
+                  <VALIDITY-FOR TYPE="A_ASCIISTRING">DB_01DATA</VALIDITY-FOR>
+                </SECURITY>
+                <SECURITY>
+                  <SECURITY-METHOD TYPE="A_ASCIISTRING">SIG</SECURITY-METHOD>
+                  <FW-SIGNATURE TYPE="A_BYTEFIELD">AABBCCDD</FW-SIGNATURE>
+                  <VALIDITY-FOR TYPE="A_ASCIISTRING">DB_01DATA</VALIDITY-FOR>
+                </SECURITY>
+              </SECURITYS>
+              <DATABLOCK-REFS>
+                <DATABLOCK-REF ID-REF="EMEM_TEST.DB_0DRIVE"/>
+                <DATABLOCK-REF ID-REF="EMEM_TEST.DB_01ERASEDATA"/>
+                <DATABLOCK-REF ID-REF="EMEM_TEST.DB_01DATA"/>
+              </DATABLOCK-REFS>
+            </SESSION>
+          </SESSIONS>
+          <DATABLOCKS>
+            <DATABLOCK ID="EMEM_TEST.DB_0DRIVE" TYPE="DRIVER">
+              <SHORT-NAME>DB_0DRIVE</SHORT-NAME>
+              <FLASHDATA-REF ID-REF="EMEM_TEST.FD_0DRIVE"/>
+              <SEGMENTS>
+                <SEGMENT ID="EMEM_TEST.DB_0DRIVE.SEG">
+                  <SHORT-NAME>SEG_0DRIVE</SHORT-NAME>
+                  <SOURCE-START-ADDRESS>30</SOURCE-START-ADDRESS>
+                  <UNCOMPRESSED-SIZE>4</UNCOMPRESSED-SIZE>
+                </SEGMENT>
+              </SEGMENTS>
+            </DATABLOCK>
+            <DATABLOCK ID="EMEM_TEST.DB_01ERASEDATA" TYPE="ERASE">
+              <SHORT-NAME>DB_01ERASEDATA</SHORT-NAME>
+              <FLASHDATA-REF ID-REF="EMEM_TEST.FD_01ERASEDATA"/>
+              <SEGMENTS>
+                <SEGMENT ID="EMEM_TEST.DB_01ERASEDATA.SEG">
+                  <SHORT-NAME>SEG_01ERASEDATA</SHORT-NAME>
+                  <SOURCE-START-ADDRESS>01</SOURCE-START-ADDRESS>
+                  <UNCOMPRESSED-SIZE>130560</UNCOMPRESSED-SIZE>
+                </SEGMENT>
+              </SEGMENTS>
+            </DATABLOCK>
+            <DATABLOCK ID="EMEM_TEST.DB_01DATA" TYPE="DATA">
+              <SHORT-NAME>DB_01DATA</SHORT-NAME>
+              <FLASHDATA-REF ID-REF="EMEM_TEST.FD_01DATA"/>
+              <SEGMENTS>
+                <SEGMENT ID="EMEM_TEST.DB_01DATA.SEG">
+                  <SHORT-NAME>SEG_01DATA</SHORT-NAME>
+                  <SOURCE-START-ADDRESS>0001</SOURCE-START-ADDRESS>
+                  <COMPRESSED-SIZE>8</COMPRESSED-SIZE>
+                  <UNCOMPRESSED-SIZE>130560</UNCOMPRESSED-SIZE>
+                </SEGMENT>
+              </SEGMENTS>
+              <OWN-IDENTS>
+                <OWN-IDENT ID="EMEM_TEST.DB_01DATA.OI_Part">
+                  <SHORT-NAME>OI_VWSparePartNumbe</SHORT-NAME>
+                  <IDENT-VALUE TYPE="A_ASCIISTRING">1K0906259Q </IDENT-VALUE>
+                </OWN-IDENT>
+              </OWN-IDENTS>
+            </DATABLOCK>
+          </DATABLOCKS>
+          <FLASHDATAS>
+            <FLASHDATA xsi:type="INTERN-FLASHDATA" ID="EMEM_TEST.FD_0DRIVE">
+              <SHORT-NAME>FD_0DRIVE</SHORT-NAME>
+              <DATAFORMAT SELECTION="BINARY"/>
+              <ENCRYPT-COMPRESS-METHOD TYPE="A_BYTEFIELD">00</ENCRYPT-COMPRESS-METHOD>
+              <DATA>01020304</DATA>
+            </FLASHDATA>
+            <FLASHDATA ID="EMEM_TEST.FD_01ERASEDATA" xsi:type="INTERN-FLASHDATA">
+              <SHORT-NAME>FD_01ERASEDATA</SHORT-NAME>
+              <DATAFORMAT SELECTION="BINARY"/>
+              <ENCRYPT-COMPRESS-METHOD TYPE="A_BYTEFIELD">00</ENCRYPT-COMPRESS-METHOD>
+              <DATA>00</DATA>
+            </FLASHDATA>
+            <FLASHDATA ID="EMEM_TEST.FD_01DATA" xsi:type="INTERN-FLASHDATA">
+              <SHORT-NAME>FD_01DATA</SHORT-NAME>
+              <DATAFORMAT SELECTION="BINARY"/>
+              <ENCRYPT-COMPRESS-METHOD TYPE="A_BYTEFIELD">AA</ENCRYPT-COMPRESS-METHOD>
+              <DATA>E737536F231AF510</DATA>
+            </FLASHDATA>
+          </FLASHDATAS>
+        </MEM>
+      </ECU-MEM>
+    </ECU-MEMS>
+    <ECU-MEM-CONNECTORS>
+      <ECU-MEM-CONNECTOR ID="EMC_TEST">
+        <SHORT-NAME>EMC_TEST</SHORT-NAME>
+        <SESSION-DESCS>
+          <SESSION-DESC DIRECTION="DOWNLOAD">
+            <SHORT-NAME>SESD_TEST</SHORT-NAME>
+            <SESSION-SNREF SHORT-NAME="SES_TEST"/>
+            <DIAG-COMM-SNREF SHORT-NAME="SinglJob_FlashJobUDS"/>
+          </SESSION-DESC>
+        </SESSION-DESCS>
+        <IDENT-DESCS>
+          <IDENT-DESC>
+            <DIAG-COMM-SNREF SHORT-NAME="DiagnServi_ReadDataByIdentVWSparePartNumbe"/>
+            <IDENT-IF-SNREF SHORT-NAME="EI_VWSparePartNumbe"/>
+            <OUT-PARAM-IF-SNREF SHORT-NAME="Param_DataRecor"/>
+          </IDENT-DESC>
+        </IDENT-DESCS>
+        <ECU-MEM-REF ID-REF="EMEM_TEST"/>
+        <LAYER-REFS>
+          <LAYER-REF DOCREF="EV_TEST_001" DOCTYPE="LAYER" ID-REF="EV_TEST_001"/>
+          <LAYER-REF DOCREF="BV_TestUDS" DOCTYPE="LAYER" ID-REF="BV_TestUDS"/>
+        </LAYER-REFS>
+      </ECU-MEM-CONNECTOR>
+    </ECU-MEM-CONNECTORS>
+  </FLASH>
+</ODX>

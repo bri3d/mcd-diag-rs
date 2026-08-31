@@ -11,6 +11,28 @@ x86 := "i686-pc-windows-msvc"
 default:
     @just --list
 
+# Install the tracked git hooks (one-off, per clone).  Points core.hooksPath at
+# .githooks/, whose pre-commit runs `cargo fmt --all --check` — the same gate
+# CI's lint job applies.  Bypass a single commit with `git commit --no-verify`.
+install-hooks:
+    git config core.hooksPath .githooks
+
+# Reformat the whole workspace
+fmt:
+    cargo fmt --all
+
+# Verify formatting without changing anything (what CI enforces)
+fmt-check:
+    cargo fmt --all --check
+
+# Lint the workspace, warnings denied (what CI enforces).  All targets and all
+# features, so the j2534 GUI paths and mcd-db's `tools` binaries are covered.
+clippy:
+    cargo clippy --workspace --all-targets --all-features --target {{x64}} -- -D warnings
+
+# Everything CI checks, locally
+lint: fmt-check clippy
+
 # Compile-check the workspace
 check:
     cargo check --workspace --target {{x64}}

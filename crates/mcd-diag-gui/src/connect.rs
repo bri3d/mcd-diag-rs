@@ -40,12 +40,18 @@ pub fn connect(state: &mut State) -> Task<Message> {
     state.status = Status::Connecting;
     let route = match (&interface, addr.doip) {
         (Interface::DoIp { .. }, Some(d)) => {
-            format!("logical 0x{:04X} ← 0x{:04X}", d.ecu_address, d.tester_address)
+            format!(
+                "logical 0x{:04X} ← 0x{:04X}",
+                d.ecu_address, d.tester_address
+            )
         }
         (Interface::DoIp { .. }, None) => "no DoIP address".to_string(),
         _ => format!("tx=0x{:03X}, rx=0x{:03X}", addr.tx, addr.rx),
     };
-    state.log(format!("Connecting via {interface} to {} ({route}) …", bv.name));
+    state.log(format!(
+        "Connecting via {interface} to {} ({route}) …",
+        bv.name
+    ));
 
     // The node → base-variant resolver is a pure database step, but it needs
     // the platform's routing table, so it is built here where the index is in
@@ -61,6 +67,7 @@ pub fn connect(state: &mut State) -> Task<Message> {
     // in the task below (it needs a tokio runtime context). On a reconnect,
     // await the previous session's `transport_done` first so the new device
     // open can't race the old (blocking) J2534 teardown.
+    let stmin_us = state.stmin_us();
     let prev_done = state.transport_done.take();
     let (handle, rx) = transport::channel();
     let (teardown_done, teardown_signal) = oneshot::channel();
@@ -72,7 +79,7 @@ pub fn connect(state: &mut State) -> Task<Message> {
             // `Err` just means the previous actor already finished — fine.
             let _ = prev_done.await;
         }
-        let init = transport::spawn_actor(interface, addr, rx, teardown_done);
+        let init = transport::spawn_actor(interface, addr, stmin_us, rx, teardown_done);
         Message::ConnectResult(do_connect(handle, init, bv, resolver).await)
     })
 }
@@ -95,15 +102,28 @@ pub fn handle_connect_result(
             state.session.installation = outcome.installation.clone();
             state.session.node_resolver = outcome.node_resolver.clone();
             state.session.clears = outcome.clears.clone();
+            state.session.services = outcome.services.clone();
+            // The staged plan belongs to the module that was connected.
+            state.flash_candidates.clear();
+            state.selected_flash = None;
+            state.flash_confirm = false;
+            state.flash_load_error = None;
+            state.flash_run = crate::state::FlashRunState::Idle;
             state.clear_confirm = None;
             state.freeze_frames_for_dtc.clear();
             state.install_raw.clear();
             state.install_rows.clear();
-            // The installation list is gateway-only; a reconnect to another
-            // module would otherwise leave the user on a tab that vanished.
-            if !state.tab_available(state.tab) {
-                state.tab = crate::state::Tab::Identification;
-            }
+            // The installation list is gateway-only: land on it when it is
+            // there — it is the whole-vehicle view, and the reason to open the
+            // gateway at all — and fall back to Identification otherwise, so a
+            // reconnect to another module is never left on a tab that vanished.
+            state.tab = if state.tab_available(crate::state::Tab::InstallationList) {
+                crate::state::Tab::InstallationList
+            } else if state.tab_available(state.tab) {
+                state.tab
+            } else {
+                crate::state::Tab::Identification
+            };
             state.status = Status::Connected;
             let bs_count = outcome
                 .basic_settings
@@ -274,27 +294,38 @@ async fn do_connect(
     // inherit the base variant's freeze-frame definition (see
     // `load_freezeframe`).  Without the fallback, `0x19 0x06` responses from
     // e.g. any of the 800-odd VW37X engine variants decode to nothing at all.
-    let freeze_frames = bv.load_freezeframe(detected_ev.as_deref()).and_then(|r| match r {
-        Ok(c) => Some(Arc::new(c)),
-        Err(e) => {
-            tracing::warn!("FF load failed: {e}");
-            None
-        }
-    });
+    let freeze_frames = bv
+        .load_freezeframe(detected_ev.as_deref())
+        .and_then(|r| match r {
+            Ok(c) => Some(Arc::new(c)),
+            Err(e) => {
+                tracing::warn!("FF load failed: {e}");
+                None
+            }
+        });
 
     // Gateway-only: empty on every other module, which is how the GUI
     // decides whether to offer the Installation List tab.
-    let installation = Some(Arc::new(build_installation_catalog(&mwb, adapts.as_deref())));
+    let installation = Some(Arc::new(build_installation_catalog(
+        &mwb,
+        adapts.as_deref(),
+    )));
 
-    // Fault clears — a base-variant property, resolved at extract time.
-    let clears = match bv.load_services() {
-        Some(Ok(file)) => mcd_db::services::clear_requests(&file),
+    // The resolved service catalog — a base-variant property, resolved at
+    // extract time. The fault clears come out of it, and the Flash tab
+    // encodes the whole programming sequence from it.
+    let services = match bv.load_services() {
+        Some(Ok(file)) => Some(Arc::new(file)),
         Some(Err(e)) => {
             tracing::warn!("services load failed: {e}");
-            Vec::new()
+            None
         }
-        None => Vec::new(),
+        None => None,
     };
+    let clears = services
+        .as_deref()
+        .map(mcd_db::services::clear_requests)
+        .unwrap_or_default();
 
     Ok(ConnectOutcome {
         identification,
@@ -308,6 +339,7 @@ async fn do_connect(
         installation,
         node_resolver,
         clears,
+        services,
     })
 }
 

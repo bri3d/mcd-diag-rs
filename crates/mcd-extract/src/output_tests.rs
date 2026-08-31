@@ -94,8 +94,9 @@ pub fn extract_variant(
 /// structure has no such member. Read off the raw `MCD_DB_PARAMETER_STRUCTURE`
 /// — `parse_dop` does not preserve `semantic`.
 fn embeds_control_parameter(raw_struct: &Value) -> bool {
-    let Some(first) =
-        field(raw_struct, "parameters").and_then(Value::as_list).and_then(<[Value]>::first)
+    let Some(first) = field(raw_struct, "parameters")
+        .and_then(Value::as_list)
+        .and_then(<[Value]>::first)
     else {
         return false;
     };

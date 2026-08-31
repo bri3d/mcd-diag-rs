@@ -33,7 +33,10 @@ pub const ECM_DEFAULTS: CanAddresses = CanAddresses {
 #[derive(Debug, thiserror::Error)]
 pub enum RoutingError {
     #[error("I/O error reading {path}: {source}")]
-    Io { path: String, source: std::io::Error },
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("malformed routing table {path}: {source}")]
     Parse { path: String, source: DecodeError },
 }
@@ -42,10 +45,7 @@ pub enum RoutingError {
 ///
 /// Layout: `<mcd_root>/Routing/<platform>/routing.json`.
 pub fn routing_json_path(mcd_root: &Path, platform: &str) -> PathBuf {
-    mcd_root
-        .join("Routing")
-        .join(platform)
-        .join("routing.json")
+    mcd_root.join("Routing").join(platform).join("routing.json")
 }
 
 /// Load a platform's routing table from a data source (loose dir or packed
@@ -112,7 +112,8 @@ impl RoutingCache {
         *slot.get_or_init(|| {
             if let Some(addr) = self.table_lookup(source, platform, bv) {
                 tracing::info!(
-                    platform, bv,
+                    platform,
+                    bv,
                     tx = format_args!("0x{:03X}", addr.tx),
                     rx = format_args!("0x{:03X}", addr.rx),
                     "Resolved CAN addresses from Routing/ JSON"
@@ -120,7 +121,8 @@ impl RoutingCache {
                 return addr;
             }
             tracing::warn!(
-                platform, bv,
+                platform,
+                bv,
                 "No Routing/ entry for this BV; using ECM defaults"
             );
             ECM_DEFAULTS
@@ -168,15 +170,30 @@ mod tests {
 
     #[test]
     fn routing_table_json_roundtrips() {
-        let mut table = RoutingTable { platform: "X".into(), ..Default::default() };
-        table
-            .addresses
-            .insert("BV_Foo".into(), CanAddresses { tx: 0x7E0, rx: 0x7E8, ..Default::default() });
+        let mut table = RoutingTable {
+            platform: "X".into(),
+            ..Default::default()
+        };
+        table.addresses.insert(
+            "BV_Foo".into(),
+            CanAddresses {
+                tx: 0x7E0,
+                rx: 0x7E8,
+                ..Default::default()
+            },
+        );
         let json = serde_json::to_string_pretty(&table).unwrap();
         // CAN IDs serialise as readable hex strings.
         assert!(json.contains("\"0x7E0\""), "expected hex string in {json}");
         let back: RoutingTable = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.addresses["BV_Foo"], CanAddresses { tx: 0x7E0, rx: 0x7E8, ..Default::default() });
+        assert_eq!(
+            back.addresses["BV_Foo"],
+            CanAddresses {
+                tx: 0x7E0,
+                rx: 0x7E8,
+                ..Default::default()
+            }
+        );
     }
 
     #[test]
@@ -188,7 +205,11 @@ mod tests {
             platform: "X".into(),
             addresses: BTreeMap::from([(
                 "BV_Foo".to_string(),
-                CanAddresses { tx: 0x713, rx: 0x77D, ..Default::default() },
+                CanAddresses {
+                    tx: 0x713,
+                    rx: 0x77D,
+                    ..Default::default()
+                },
             )]),
             ..Default::default()
         };
@@ -202,7 +223,11 @@ mod tests {
         let source = McdSource::dir(tmp.path());
         assert_eq!(
             cache.get(&source, "X", "BV_Foo"),
-            CanAddresses { tx: 0x713, rx: 0x77D, ..Default::default() }
+            CanAddresses {
+                tx: 0x713,
+                rx: 0x77D,
+                ..Default::default()
+            }
         );
         // A BV absent from the table falls back to the ECM defaults.
         assert_eq!(cache.get(&source, "X", "BV_Missing"), ECM_DEFAULTS);

@@ -1,0 +1,23 @@
+[package]
+name = "mcd-flash"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ODX-F flash container parsing for data-driven VW ECU flashing"
+
+[dependencies]
+mcd-schema.workspace = true
+# The DOP codec, to decode a service's positive response — the programming
+# precondition list is a TEXTTABLE END-OF-PDU-FIELD, not raw bytes. `mcd-db`
+# does not depend on this crate, so there is no cycle.
+mcd-db.workspace = true
+mqb-sa2.workspace = true
+serde_json.workspace = true
+roxmltree.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

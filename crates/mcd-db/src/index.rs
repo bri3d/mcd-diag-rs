@@ -19,8 +19,8 @@ use crate::freezeframe::{self, FreezeFrameCatalog, FreezeFrameError};
 use crate::model::{DidDef, Dtc, EcuVariantPattern, Protocol};
 use crate::mwb::{self, Mwb, MwbError};
 use crate::output_tests::{self, OutputTestsFile};
-use crate::services::{self, ServicesFile};
 use crate::patterns;
+use crate::services::{self, ServicesFile};
 use crate::source::McdSource;
 
 #[derive(Debug, Clone, Default)]
@@ -257,7 +257,10 @@ impl BaseVariantIndex {
         let r = self
             .source
             .read(&rel)
-            .map_err(|source| DtcError::Io { path: rel.clone(), source })
+            .map_err(|source| DtcError::Io {
+                path: rel.clone(),
+                source,
+            })
             .and_then(|b| dtcs::parse_dtc_text(&b, &rel));
         Some(r)
     }
@@ -275,10 +278,10 @@ impl BaseVariantIndex {
     }
 
     fn read_did_records(&self, rel: &str) -> Result<Vec<DidDef>, DidRecordError> {
-        let bytes = self
-            .source
-            .read(rel)
-            .map_err(|source| DidRecordError::Io { path: rel.to_string(), source })?;
+        let bytes = self.source.read(rel).map_err(|source| DidRecordError::Io {
+            path: rel.to_string(),
+            source,
+        })?;
         did_records::parse_did_records(&bytes, rel)
     }
 
@@ -295,7 +298,12 @@ impl BaseVariantIndex {
         &self,
         short_name: &str,
     ) -> Option<Result<FreezeFrameCatalog, FreezeFrameError>> {
-        let rel = find_ev_file(&self.source, self.freezeframe_dir.as_deref(), "FF_", short_name)?;
+        let rel = find_ev_file(
+            &self.source,
+            self.freezeframe_dir.as_deref(),
+            "FF_",
+            short_name,
+        )?;
         Some(self.read_freezeframe(&rel))
     }
 
@@ -330,10 +338,13 @@ impl BaseVariantIndex {
     }
 
     fn read_freezeframe(&self, rel: &str) -> Result<FreezeFrameCatalog, FreezeFrameError> {
-        let bytes = self.source.read(rel).map_err(|source| FreezeFrameError::Io {
-            path: rel.to_string(),
-            source,
-        })?;
+        let bytes = self
+            .source
+            .read(rel)
+            .map_err(|source| FreezeFrameError::Io {
+                path: rel.to_string(),
+                source,
+            })?;
         freezeframe::parse_freezeframe(&bytes, rel).map_err(|source| FreezeFrameError::Parse {
             path: rel.to_string(),
             source,
@@ -345,12 +356,19 @@ impl BaseVariantIndex {
         &self,
         short_name: &str,
     ) -> Option<Result<BasicSettingsFile, basic_settings::LoadError>> {
-        let rel =
-            find_ev_file(&self.source, self.basic_settings_dir.as_deref(), "BS_", short_name)?;
+        let rel = find_ev_file(
+            &self.source,
+            self.basic_settings_dir.as_deref(),
+            "BS_",
+            short_name,
+        )?;
         let r = self
             .source
             .read(&rel)
-            .map_err(|source| basic_settings::LoadError::Io { path: rel.clone(), source })
+            .map_err(|source| basic_settings::LoadError::Io {
+                path: rel.clone(),
+                source,
+            })
             .and_then(|b| basic_settings::parse_basic_settings(&b, &rel));
         Some(r)
     }
@@ -360,12 +378,19 @@ impl BaseVariantIndex {
         &self,
         short_name: &str,
     ) -> Option<Result<OutputTestsFile, output_tests::LoadError>> {
-        let rel =
-            find_ev_file(&self.source, self.output_tests_dir.as_deref(), "OT_", short_name)?;
+        let rel = find_ev_file(
+            &self.source,
+            self.output_tests_dir.as_deref(),
+            "OT_",
+            short_name,
+        )?;
         let r = self
             .source
             .read(&rel)
-            .map_err(|source| output_tests::LoadError::Io { path: rel.clone(), source })
+            .map_err(|source| output_tests::LoadError::Io {
+                path: rel.clone(),
+                source,
+            })
             .and_then(|b| output_tests::parse_output_tests(&b, &rel));
         Some(r)
     }
@@ -384,7 +409,10 @@ impl BaseVariantIndex {
         let r = self
             .source
             .read(&rel)
-            .map_err(|source| services::LoadError::Io { path: rel.clone(), source })
+            .map_err(|source| services::LoadError::Io {
+                path: rel.clone(),
+                source,
+            })
             .and_then(|b| services::parse_services(&b, &rel));
         Some(r)
     }
@@ -487,14 +515,31 @@ mod tests {
         let write = |name: &str, recs: serde_json::Value| {
             std::fs::write(ff.join(name), serde_json::to_vec(&recs).unwrap()).unwrap()
         };
-        write("FF_BV_Foo.json", serde_json::json!([ff_record("inherited", 1)]));
-        write("FF_EV_HasOwn_001.json", serde_json::json!([ff_record("own", 1)]));
+        write(
+            "FF_BV_Foo.json",
+            serde_json::json!([ff_record("inherited", 1)]),
+        );
+        write(
+            "FF_EV_HasOwn_001.json",
+            serde_json::json!([ff_record("own", 1)]),
+        );
 
         let index = McdIndex::scan(root).unwrap();
-        let bv = index.platform("PLAT").unwrap().base_variants.get("BV_Foo").unwrap();
+        let bv = index
+            .platform("PLAT")
+            .unwrap()
+            .base_variants
+            .get("BV_Foo")
+            .unwrap();
 
         let name_of = |ev: Option<&str>| {
-            bv.load_freezeframe(ev).unwrap().unwrap().lookup(1).unwrap().name.clone()
+            bv.load_freezeframe(ev)
+                .unwrap()
+                .unwrap()
+                .lookup(1)
+                .unwrap()
+                .name
+                .clone()
         };
         // A variant with its own file keeps it...
         assert_eq!(name_of(Some("EV_HasOwn_001")), "own");
@@ -520,18 +565,37 @@ mod tests {
             tx: 0x200,
             rx: 0x200 + u32::from(dest),
             protocol: Protocol::Kwp2000Tp20,
-            tp20: Some(Tp20Addressing { dest, setup_id: 0x200, ecu_tx_id: 0x300 }),
+            tp20: Some(Tp20Addressing {
+                dest,
+                setup_id: 0x200,
+                ecu_tx_id: 0x300,
+            }),
             doip: None,
             func_tx: None,
         };
         let mut addresses = BTreeMap::new();
-        addresses.insert("BV_FooUDS".to_string(), CanAddresses { tx: 0x7E0, rx: 0x7E8, ..Default::default() });
+        addresses.insert(
+            "BV_FooUDS".to_string(),
+            CanAddresses {
+                tx: 0x7E0,
+                rx: 0x7E8,
+                ..Default::default()
+            },
+        );
         addresses.insert("BV_FooKWP2000CAN20".to_string(), tp20(1));
         addresses.insert("BV_OrphanKWP2000CAN20".to_string(), tp20(2));
-        let table = RoutingTable { platform: "PLAT".into(), addresses, ..Default::default() };
+        let table = RoutingTable {
+            platform: "PLAT".into(),
+            addresses,
+            ..Default::default()
+        };
         let rdir = root.join("Routing/PLAT");
         std::fs::create_dir_all(&rdir).unwrap();
-        std::fs::write(rdir.join("routing.json"), serde_json::to_vec(&table).unwrap()).unwrap();
+        std::fs::write(
+            rdir.join("routing.json"),
+            serde_json::to_vec(&table).unwrap(),
+        )
+        .unwrap();
 
         let index = McdIndex::scan(root).unwrap();
         let plat = index.platform("PLAT").unwrap();

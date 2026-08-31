@@ -46,7 +46,11 @@ pub fn view(state: &State) -> Element<'_, Message> {
 
     list_detail_tab(
         &state.split,
-        filter_bar("name or 4-digit hex", &state.did_filter, Message::DidFilterChanged),
+        filter_bar(
+            "name or 4-digit hex",
+            &state.did_filter,
+            Message::DidFilterChanged,
+        ),
         build_list,
         build_detail,
     )
@@ -60,7 +64,13 @@ fn did_detail_view(state: &State, did: u16) -> Element<'_, Message> {
         return text(format!("DID 0x{did:04X} not in current database")).into();
     };
     let mut col = Column::new().spacing(3);
-    col = col.push(text(format!("0x{did:04X} — {}", def.display_name().unwrap_or(""))).size(16));
+    col = col.push(
+        text(format!(
+            "0x{did:04X} — {}",
+            def.display_name().unwrap_or("")
+        ))
+        .size(16),
+    );
     if let Some(desc) = def.description.as_deref() {
         if !desc.is_empty() {
             col = col.push(text(strip_html(desc)).size(12));
@@ -76,7 +86,10 @@ fn did_detail_view(state: &State, did: u16) -> Element<'_, Message> {
     } else {
         col = col.push(decoded_table(&state.did_decode, 12.0));
     }
-    scrollable(col).width(Length::Fill).height(Length::Fill).into()
+    scrollable(col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 // ─── Ops ────────────────────────────────────────────────────────────────────
@@ -89,7 +102,10 @@ pub fn read_did(state: &mut State, did: u16) -> Task<Message> {
     state.status = Status::ReadingDid;
     state.log(format!("Reading DID 0x{did:04X}…"));
     Task::future(async move {
-        let result = handle.read_did(did).await.map(|raw| DidReadOutcome { did, raw });
+        let result = handle
+            .read_did(did)
+            .await
+            .map(|raw| DidReadOutcome { did, raw });
         Message::DidReadResult(result)
     })
 }

@@ -11,8 +11,11 @@ use mcd_db::index::McdIndex;
 use crate::connect;
 use crate::message::Message;
 use crate::security;
-use crate::state::{LoginState, OutputTestRunState, RecordKind, RoutineRunState, State, Status};
-use crate::tabs::{basic_settings, dids, dtcs, installation, output_tests, records};
+use crate::state::{
+    default_base_variant, FlashGate, LoginState, OutputTestRunState, RecordKind, RoutineRunState,
+    State, Status,
+};
+use crate::tabs::{basic_settings, dids, dtcs, flash, installation, output_tests, records};
 use crate::transport;
 
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
@@ -50,7 +53,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 .and_then(|p| idx.platforms.get(p))
                 .map(|p| p.base_variants.keys().cloned().collect())
                 .unwrap_or_default();
-            state.selected_bv = None;
+            state.selected_bv = default_base_variant(&state.base_variants);
             state.sync_bv_combo();
             state.log(format!(
                 "Loaded {} — {} platform(s); {} base variant(s) on {}",
@@ -76,7 +79,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 .map(|pf| pf.base_variants.keys().cloned().collect())
                 .unwrap_or_default();
             state.selected_platform = Some(p);
-            state.selected_bv = None;
+            state.selected_bv = default_base_variant(&state.base_variants);
             state.sync_bv_combo();
             Task::none()
         }
@@ -91,6 +94,10 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::J2534DllChanged(s) => {
             state.j2534_dll_path = s;
+            Task::none()
+        }
+        Message::StminChanged(s) => {
+            state.stmin_input = s;
             Task::none()
         }
         Message::FakePathChanged(s) => {
@@ -146,8 +153,10 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
 
         Message::TabChanged(t) => {
             state.tab = t;
-            // A staged write only makes sense on the tab it was staged from.
+            // A staged write or flash only makes sense on the tab it was
+            // staged from.
             state.write_confirm = None;
+            state.flash_confirm = false;
             Task::none()
         }
 
@@ -220,7 +229,11 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::ReadCoding(did) => records::read_coding(state, did),
         Message::CodingReadResult(r) => records::handle_record_read(state, RecordKind::Coding, r),
 
-        Message::RecordInputChanged { kind, param_index, value } => {
+        Message::RecordInputChanged {
+            kind,
+            param_index,
+            value,
+        } => {
             state.record_inputs_mut(kind).insert(param_index, value);
             // Editing a value invalidates an already-staged write.
             state.write_confirm = None;
@@ -332,8 +345,62 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             connect::connect(state)
         }
 
+        Message::BrowseFlashFile => flash::browse(),
+        Message::FlashFilePicked(None) => Task::none(),
+        Message::FlashFilePicked(Some(path)) => flash::file_picked(state, path),
+        Message::FlashContainersLoaded(r) => flash::handle_loaded(state, r),
+        Message::FlashCandidateChosen(idx) => {
+            state.selected_flash = Some(idx);
+            state.flash_confirm = false;
+            Task::none()
+        }
+        Message::FlashGateToggled(gate, value) => {
+            match gate {
+                FlashGate::Idents => state.flash_options.check_idents = value,
+                FlashGate::Preconditions => state.flash_options.check_preconditions = value,
+                FlashGate::Dependencies => state.flash_options.check_dependencies = value,
+                FlashGate::QuietTheBus => state.flash_options.quiet_the_bus = value,
+                FlashGate::ClearEmissionDtcs => state.flash_options.clear_emission_dtcs = value,
+                FlashGate::ResetAfter => state.flash_options.reset_after = value,
+            }
+            // Relaxing a safety gate must not ride in on an earlier confirm.
+            state.flash_confirm = false;
+            Task::none()
+        }
+        Message::FlashSecurityLevelChanged(s) => {
+            state.flash_options.security_level = s;
+            state.flash_confirm = false;
+            Task::none()
+        }
+        Message::StageFlash => {
+            state.flash_confirm = true;
+            Task::none()
+        }
+        Message::CancelFlash => {
+            state.flash_confirm = false;
+            Task::none()
+        }
+        Message::ConfirmFlash => flash::start_flash(state),
+        Message::FlashProgress(p) => flash::handle_progress(state, p),
+        Message::FlashDone(r) => flash::handle_done(state, r),
+
         Message::ClearLog => {
             state.log.clear();
+            Task::none()
+        }
+        // Not through `State::log`: that emits a `tracing` event, which the
+        // trace layer would feed straight back.
+        Message::Trace(line) => {
+            state.push_log(line);
+            Task::none()
+        }
+        Message::TraceToggled(on) => {
+            crate::trace::set_enabled(on);
+            state.log(if on {
+                "Protocol log on — every request and response is shown"
+            } else {
+                "Protocol log off"
+            });
             Task::none()
         }
     }

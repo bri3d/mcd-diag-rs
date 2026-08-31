@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 use automotive::can::{AsyncCanAdapter, Identifier};
 use automotive::doip::{DoIpConfig, DoIpTransport};
@@ -19,8 +20,12 @@ use automotive::tp20::{Tp20Config, Tp20Transport};
 use automotive::uds::{ReportType, RoutineControlType, ServiceIdentifier, UDSClient};
 use automotive::TransportLayer;
 
-use mqb_transport::{FakeCanAdapter, Interface};
 use mcd_db::routing::{CanAddresses, Protocol};
+use mcd_flash::{ExecOptions, FlashPlan, Progress, UdsChannel};
+
+use crate::trace;
+use mcd_schema::ServicesFile;
+use mqb_transport::{FakeCanAdapter, Interface};
 
 use crate::message::RawDtcEntry;
 use crate::security;
@@ -33,6 +38,27 @@ const COMMAND_BUFFER: usize = 16;
 /// answers a routine or a long record read over the same socket, and a
 /// short window would cut a slow module off mid-answer.
 const DOIP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Inter-PDU timeout the transport itself applies. Looser than any command
+/// needs, so [`trace::Deadline`] is what decides when to give up.
+const TRANSPORT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Inter-PDU deadline for a diagnostic command. Short: a batch DID read waits
+/// this out once per DID the ECU does not answer.
+const COMMAND_GAP: Duration = Duration::from_secs(2);
+
+/// Inter-PDU deadline while flashing. The erase and checksum routines run
+/// seconds between their response-pending frames.
+const FLASH_GAP: Duration = Duration::from_secs(30);
+
+/// Idle time after which the session is re-opened rather than trusted.
+/// Inside the 5 s S3 timeout.
+const SESSION_STALE: Duration = Duration::from_secs(3);
+
+/// Idle time after which TesterPresent is sent. Under [`SESSION_STALE`], so
+/// an idle session is held rather than re-opened.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(2);
+
 /// How long to listen for vehicle announcements after the broadcast request.
 const DOIP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -103,6 +129,21 @@ pub enum Command {
         control_state: Vec<u8>,
         reply: oneshot::Sender<Result<Vec<u8>, String>>,
     },
+    /// Flash a container. The Flash tab builds the plan from an FRF or ODX;
+    /// `mcd_flash::flash` drives it here.
+    ///
+    /// Unlike every other command this owns the whole
+    /// conversation: the programming session, security access and the block
+    /// transfers must all happen without re-entering a session, so the plan
+    /// runs to completion inside one command rather than as a sequence of
+    /// them.
+    Flash {
+        plan: Box<FlashPlan>,
+        services: Box<ServicesFile>,
+        options: Box<ExecOptions>,
+        progress: mpsc::UnboundedSender<Progress>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     /// SecurityAccess "login" (UDS 0x27, level 0x03) — request a seed and
     /// send `seed + code` as the key. A standalone validation step so the
     /// user gets immediate accept/reject feedback.
@@ -145,7 +186,8 @@ impl SessionHandle {
     }
 
     pub async fn read_did(&self, did: u16) -> Result<Vec<u8>, String> {
-        self.dispatch(|reply| Command::ReadDid { did, reply }).await?
+        self.dispatch(|reply| Command::ReadDid { did, reply })
+            .await?
     }
 
     /// Read several DIDs inside one diagnostic session.
@@ -154,7 +196,8 @@ impl SessionHandle {
     /// batch — the gateway installation list is a set of related tables, and
     /// a variant that omits one of them should still render the rest.
     pub async fn read_dids(&self, dids: Vec<u16>) -> Result<BTreeMap<u16, Vec<u8>>, String> {
-        self.dispatch(|reply| Command::ReadDids { dids, reply }).await?
+        self.dispatch(|reply| Command::ReadDids { dids, reply })
+            .await?
     }
 
     pub async fn read_dtcs(&self) -> Result<Vec<RawDtcEntry>, String> {
@@ -162,7 +205,8 @@ impl SessionHandle {
     }
 
     pub async fn clear_dtcs(&self, request: Vec<u8>) -> Result<(), String> {
-        self.dispatch(|reply| Command::ClearDtcs { request, reply }).await?
+        self.dispatch(|reply| Command::ClearDtcs { request, reply })
+            .await?
     }
 
     pub async fn read_freeze_frame(&self, dtc_24: u32) -> Result<Vec<u8>, String> {
@@ -182,8 +226,15 @@ impl SessionHandle {
         login: Option<u32>,
         fingerprint: Vec<(u16, Vec<u8>)>,
     ) -> Result<Option<Vec<u8>>, String> {
-        self.dispatch(|reply| Command::RoutineCall { sub, rid, data, login, fingerprint, reply })
-            .await?
+        self.dispatch(|reply| Command::RoutineCall {
+            sub,
+            rid,
+            data,
+            login,
+            fingerprint,
+            reply,
+        })
+        .await?
     }
 
     /// Write `data` to record `did` (UDS 0x2E).  When `login` is `Some` the
@@ -196,14 +247,43 @@ impl SessionHandle {
         did: u16,
         data: Vec<u8>,
     ) -> Result<(), String> {
-        self.dispatch(|reply| Command::WriteRecord { login, fingerprint, did, data, reply })
-            .await?
+        self.dispatch(|reply| Command::WriteRecord {
+            login,
+            fingerprint,
+            did,
+            data,
+            reply,
+        })
+        .await?
+    }
+
+    /// Flash a container, streaming [`Progress`] as it goes.
+    ///
+    /// One command for the whole plan: the programming session and security
+    /// access must not be interrupted by another command re-entering a
+    /// session, and the actor serialises commands on one channel.
+    pub async fn flash(
+        &self,
+        plan: FlashPlan,
+        services: ServicesFile,
+        options: ExecOptions,
+        progress: mpsc::UnboundedSender<Progress>,
+    ) -> Result<(), String> {
+        self.dispatch(|reply| Command::Flash {
+            plan: Box::new(plan),
+            services: Box::new(services),
+            options: Box::new(options),
+            progress,
+            reply,
+        })
+        .await?
     }
 
     /// Run the standalone SecurityAccess "login" handshake (UDS 0x27, level
     /// 0x03) so the user can validate a numeric code before writing.
     pub async fn security_login(&self, code: u32) -> Result<(), String> {
-        self.dispatch(|reply| Command::SecurityLogin { code, reply }).await?
+        self.dispatch(|reply| Command::SecurityLogin { code, reply })
+            .await?
     }
 
     /// Run or stop an Output Test (UDS 0x2F InputOutputControlByIdentifier).
@@ -247,11 +327,12 @@ pub fn channel() -> (SessionHandle, mpsc::Receiver<Command>) {
 pub fn spawn_actor(
     interface: Interface,
     addr: CanAddresses,
+    stmin_us: Option<u32>,
     rx: mpsc::Receiver<Command>,
     teardown_done: oneshot::Sender<()>,
 ) -> InitWaiter {
     let (init_tx, init_rx) = oneshot::channel();
-    tokio::spawn(actor(interface, addr, rx, init_tx, teardown_done));
+    tokio::spawn(actor(interface, addr, stmin_us, rx, init_tx, teardown_done));
     init_rx
 }
 
@@ -259,11 +340,30 @@ pub fn spawn_actor(
 ///
 /// 29-bit IDs are detected by the high bit, exactly as
 /// `automotive::can::Identifier::from(u32)` already classifies them.
-fn isotp_config_for_addresses(addr: CanAddresses) -> IsoTPConfig {
+///
+/// `stmin_us` overrides the separation time the ECU asks for in its flow
+/// control, for the frames this end transmits. `None` honours the ECU's value.
+fn isotp_config_for_addresses(addr: CanAddresses, stmin_us: Option<u32>) -> IsoTPConfig {
     let mut config =
         IsoTPConfig::new_from_tx_rx(0, Identifier::from(addr.tx), Identifier::from(addr.rx));
-    config.timeout = Duration::from_secs(2);
+    config.timeout = TRANSPORT_TIMEOUT;
+    config.separation_time_min = stmin_us.map(|us| Duration::from_micros(us as u64));
     config
+}
+
+/// The bus-wide request id paired with this module's response id — where a
+/// flash's `ControlDTCSetting` / `CommunicationControl` / OBD `$04` go out.
+/// `None` when the routing table carries no `CP_CanFuncReqId`.
+fn functional_isotp_config(addr: &CanAddresses) -> Option<IsoTPConfig> {
+    let mut config = IsoTPConfig::new_from_tx_rx(
+        0,
+        Identifier::from(addr.func_tx?),
+        Identifier::from(addr.rx),
+    );
+    // Mode $04 answers with response-pending frames; the UDS client restarts
+    // the timeout on each, so this bounds the gaps, not the whole exchange.
+    config.timeout = Duration::from_secs(5);
+    Some(config)
 }
 
 /// The session actor.
@@ -281,6 +381,7 @@ fn isotp_config_for_addresses(addr: CanAddresses) -> IsoTPConfig {
 async fn actor(
     interface: Interface,
     addr: CanAddresses,
+    stmin_us: Option<u32>,
     rx: mpsc::Receiver<Command>,
     init: oneshot::Sender<Result<(), String>>,
     teardown_done: oneshot::Sender<()>,
@@ -289,7 +390,7 @@ async fn actor(
     // an Ethernet ECU is the same UDS base variant reached another way.
     match (&interface, addr.protocol) {
         (Interface::DoIp { .. }, _) => actor_doip(interface, addr, rx, init).await,
-        (_, Protocol::Uds) => actor_uds(interface, addr, rx, init).await,
+        (_, Protocol::Uds) => actor_uds(interface, addr, stmin_us, rx, init).await,
         (_, Protocol::Kwp2000Tp20) => actor_tp20(interface, addr, rx, init).await,
     }
     // Both paths fully release the hardware (the awaited J2534 `PassThruClose`
@@ -301,10 +402,13 @@ async fn actor(
 async fn actor_uds(
     interface: Interface,
     addr: CanAddresses,
+    stmin_us: Option<u32>,
     rx: mpsc::Receiver<Command>,
     init: oneshot::Sender<Result<(), String>>,
 ) {
-    let config = isotp_config_for_addresses(addr);
+    let functional_config = functional_isotp_config(&addr);
+    let config = isotp_config_for_addresses(addr, stmin_us);
+    let deadline = trace::Deadline::new(COMMAND_GAP);
     match interface {
         Interface::Fake(path) => {
             let fake = match FakeCanAdapter::new(path.as_path()) {
@@ -313,27 +417,30 @@ async fn actor_uds(
             };
             let adapter = AsyncCanAdapter::new(fake);
             let isotp = IsoTPAdapter::new(&adapter, config);
+            let functional = functional_config.map(|c| IsoTPAdapter::new(&adapter, c));
             let _ = init.send(Ok(()));
-            run_loop(&isotp, rx).await;
+            let traced = trace::Traced::new(&isotp, deadline.clone());
+            run_loop(&traced, functional.as_ref(), &deadline, rx).await;
         }
         Interface::Panda => {
-            let bitrate_cfg = match automotive::can::bitrate::BitrateBuilder::new::<
-                automotive::panda::Panda,
-            >()
-            .bitrate(500_000)
-            .build()
-            {
-                Ok(c) => c,
-                Err(e) => return reject(init, e.to_string()),
-            };
+            let bitrate_cfg =
+                match automotive::can::bitrate::BitrateBuilder::new::<automotive::panda::Panda>()
+                    .bitrate(500_000)
+                    .build()
+                {
+                    Ok(c) => c,
+                    Err(e) => return reject(init, e.to_string()),
+                };
             let panda = match automotive::panda::Panda::new(bitrate_cfg) {
                 Ok(p) => p,
                 Err(e) => return reject(init, e.to_string()),
             };
             let adapter = AsyncCanAdapter::new(panda);
             let isotp = IsoTPAdapter::new(&adapter, config);
+            let functional = functional_config.map(|c| IsoTPAdapter::new(&adapter, c));
             let _ = init.send(Ok(()));
-            run_loop(&isotp, rx).await;
+            let traced = trace::Traced::new(&isotp, deadline.clone());
+            run_loop(&traced, functional.as_ref(), &deadline, rx).await;
         }
         #[cfg(feature = "j2534")]
         Interface::J2534 {
@@ -360,7 +467,12 @@ async fn actor_uds(
                     Err(e) => return reject(init, e.to_string()),
                 };
                 let _ = init.send(Ok(()));
-                run_loop(&transport, rx).await;
+                // A hardware ISO 15765 channel fixes its id pair at open and
+                // the device will not open twice, so there is no functional
+                // context to offer — the flash skips the bus-wide steps.
+                let traced = trace::Traced::new(&transport, deadline.clone());
+                run_loop(&traced, None, &deadline, rx).await;
+                drop(traced);
                 // The J2534 DLL teardown path blocks — keep it off the
                 // runtime, but *await* it: the device must be fully closed
                 // before the actor returns, so a reconnect can reopen it
@@ -373,8 +485,11 @@ async fn actor_uds(
                 };
                 let adapter = AsyncCanAdapter::new(j);
                 let isotp = IsoTPAdapter::new(&adapter, config);
+                let functional = functional_config.map(|c| IsoTPAdapter::new(&adapter, c));
                 let _ = init.send(Ok(()));
-                run_loop(&isotp, rx).await;
+                let traced = trace::Traced::new(&isotp, deadline.clone());
+                run_loop(&traced, functional.as_ref(), &deadline, rx).await;
+                drop(traced);
                 // Await the blocking teardown — see the native-ISO-TP branch.
                 let _ = tokio::task::spawn_blocking(move || drop(adapter)).await;
             }
@@ -384,9 +499,7 @@ async fn actor_uds(
             init,
             "J2534 support is not enabled (rebuild with `--features j2534`)".into(),
         ),
-        Interface::SocketCan(_) => {
-            reject(init, "SocketCAN not supported by this build".into())
-        }
+        Interface::SocketCan(_) => reject(init, "SocketCAN not supported by this build".into()),
         // Routed to `actor_doip` by `actor`; here only for exhaustiveness.
         Interface::DoIp { .. } => reject(init, "DoIP is not an ISO-TP interface".into()),
     }
@@ -413,7 +526,16 @@ async fn actor_tp20(
         Err(e) => return reject(init, e.to_string()),
     };
     let _ = init.send(Ok(()));
-    run_loop(&transport, rx).await;
+    // TP2.0 is a point-to-point channel, not an addressing scheme; there is
+    // no bus-wide context to layer beside it.
+    let deadline = trace::Deadline::new(COMMAND_GAP);
+    run_loop(
+        &trace::Traced::new(&transport, deadline.clone()),
+        None,
+        &deadline,
+        rx,
+    )
+    .await;
     // Awaits the channel task — which sends the disconnect and drops the CAN
     // adapter (the J2534 `PassThruClose` runs here) — before returning.
     transport.shutdown().await;
@@ -451,7 +573,16 @@ async fn actor_doip(
         Err(e) => return reject(init, e.to_string()),
     };
     let _ = init.send(Ok(()));
-    run_loop(&transport, rx).await;
+    // A DoIP entity routes by logical address; a CAN functional id means
+    // nothing here.
+    let deadline = trace::Deadline::new(COMMAND_GAP);
+    run_loop(
+        &trace::Traced::new(&transport, deadline.clone()),
+        None,
+        &deadline,
+        rx,
+    )
+    .await;
     transport.shutdown().await;
 }
 
@@ -533,26 +664,74 @@ fn reject(init: oneshot::Sender<Result<(), String>>, msg: String) {
 /// Holds the live transport for the whole session and dispatches each
 /// command to a UDS helper.  Exits when every [`SessionHandle`] has dropped
 /// and the channel closes; the caller then tears the transport down.
-async fn run_loop<T: TransportLayer>(transport: &T, mut rx: mpsc::Receiver<Command>) {
-    while let Some(cmd) = rx.recv().await {
+///
+/// `functional` is a second, bus-wide ISO-TP context on the same CAN adapter;
+/// only a flash uses it. `None` wherever a second context is impossible — a
+/// hardware ISO 15765 channel bakes its id pair in at open, TP2.0 is
+/// point-to-point, DoIP has no CAN ids.
+///
+/// Owns the [`SessionKeeper`], so one session spans every command, held open
+/// between them by a TesterPresent every [`KEEPALIVE_IDLE`].
+async fn run_loop<T: TransportLayer>(
+    transport: &T,
+    functional: Option<&IsoTPAdapter<'_>>,
+    deadline: &trace::Deadline,
+    mut rx: mpsc::Receiver<Command>,
+) {
+    let mut session = SessionKeeper::default();
+    loop {
+        // Taken before the `select!` so its branch can borrow `session` mutably.
+        let due = session.next_keepalive();
+        let cmd = tokio::select! {
+            cmd = rx.recv() => cmd,
+            () = sleep_until_opt(due) => {
+                session.keepalive(transport).await;
+                continue;
+            }
+        };
+        let Some(cmd) = cmd else { break };
         match cmd {
             Command::ReadIdentification(reply) => {
-                let _ = reply.send(uds_read_identification(transport).await);
+                let _ = reply.send(uds_read_identification(transport, &mut session).await);
             }
             Command::ReadDid { did, reply } => {
-                let _ = reply.send(uds_read_did(transport, did).await);
+                let _ = reply.send(uds_read_did(transport, &mut session, did).await);
             }
             Command::ReadDids { dids, reply } => {
-                let _ = reply.send(uds_read_dids(transport, &dids).await);
+                let _ = reply.send(uds_read_dids(transport, &mut session, &dids).await);
             }
             Command::ReadDtcs(reply) => {
-                let _ = reply.send(uds_read_dtcs(transport).await);
+                let _ = reply.send(uds_read_dtcs(transport, &mut session).await);
             }
             Command::ClearDtcs { request, reply } => {
-                let _ = reply.send(uds_clear_dtcs(transport, &request).await);
+                let _ = reply.send(uds_clear_dtcs(transport, &mut session, &request).await);
             }
             Command::ReadFreezeFrame { dtc_24, reply } => {
-                let _ = reply.send(uds_read_freeze_frame(transport, dtc_24).await);
+                let _ = reply.send(uds_read_freeze_frame(transport, &mut session, dtc_24).await);
+            }
+            Command::Flash {
+                plan,
+                services,
+                options,
+                progress,
+                reply,
+            } => {
+                deadline.set(FLASH_GAP);
+                let result = uds_flash(
+                    transport,
+                    &mut session,
+                    functional,
+                    &plan,
+                    &services,
+                    &options,
+                    &progress,
+                )
+                .await;
+                deadline.set(COMMAND_GAP);
+                // The sequence left the module in a programming session and
+                // then reset it; this loop's session is gone.
+                session.invalidate();
+                let _ = reply.send(result);
             }
             Command::RoutineCall {
                 sub,
@@ -562,8 +741,10 @@ async fn run_loop<T: TransportLayer>(transport: &T, mut rx: mpsc::Receiver<Comma
                 fingerprint,
                 reply,
             } => {
-                let _ = reply
-                    .send(uds_routine_call(transport, sub, rid, data, login, fingerprint).await);
+                let _ = reply.send(
+                    uds_routine_call(transport, &mut session, sub, rid, data, login, fingerprint)
+                        .await,
+                );
             }
             Command::WriteRecord {
                 login,
@@ -572,8 +753,9 @@ async fn run_loop<T: TransportLayer>(transport: &T, mut rx: mpsc::Receiver<Comma
                 data,
                 reply,
             } => {
-                let _ =
-                    reply.send(uds_write_record(transport, login, fingerprint, did, &data).await);
+                let _ = reply.send(
+                    uds_write_record(transport, &mut session, login, fingerprint, did, &data).await,
+                );
             }
             Command::IoControl {
                 login,
@@ -583,31 +765,103 @@ async fn run_loop<T: TransportLayer>(transport: &T, mut rx: mpsc::Receiver<Comma
                 reply,
             } => {
                 let _ = reply.send(
-                    uds_io_control(transport, login, did, control_parameter, &control_state)
-                        .await,
+                    uds_io_control(
+                        transport,
+                        &mut session,
+                        login,
+                        did,
+                        control_parameter,
+                        &control_state,
+                    )
+                    .await,
                 );
             }
             Command::SecurityLogin { code, reply } => {
-                let _ = reply.send(uds_security_login(transport, code).await);
+                let _ = reply.send(uds_security_login(transport, &mut session, code).await);
+            }
+        }
+        // `ensure` stamps at the start; a long batch read would go stale.
+        session.touch();
+    }
+}
+
+// ─── Diagnostic session ─────────────────────────────────────────────────────
+
+/// The extended diagnostic session, held across commands.
+///
+/// `10 03` re-initialises the server and aborts a running routine, so it is
+/// sent once and the session then held open with `3E` TesterPresent.
+#[derive(Default)]
+struct SessionKeeper {
+    /// The ECU acknowledged `10 03` and nothing since suggests it lapsed.
+    open: bool,
+    /// Last PDU exchanged with the ECU.
+    last: Option<Instant>,
+}
+
+impl SessionKeeper {
+    /// Open the extended session unless it is already held.
+    async fn ensure<T: TransportLayer>(&mut self, uds: &UDSClient<'_, T>) -> Result<(), String> {
+        if !self.is_fresh() {
+            uds.diagnostic_session_control(0x03)
+                .await
+                .map_err(|e| format!("extended session: {e}"))?;
+            self.open = true;
+        }
+        self.touch();
+        Ok(())
+    }
+
+    /// Held, and used recently enough that S3 cannot have expired.
+    fn is_fresh(&self) -> bool {
+        self.open && self.last.is_some_and(|t| t.elapsed() < SESSION_STALE)
+    }
+
+    fn touch(&mut self) {
+        self.last = Some(Instant::now());
+    }
+
+    /// Force the next command to re-open.
+    fn invalidate(&mut self) {
+        self.open = false;
+    }
+
+    /// When the next keepalive is due, or `None` while no session is held.
+    fn next_keepalive(&self) -> Option<Instant> {
+        self.last.filter(|_| self.open).map(|t| t + KEEPALIVE_IDLE)
+    }
+
+    /// `3E` TesterPresent. Best effort — a failure just forces a re-open.
+    async fn keepalive<T: TransportLayer>(&mut self, transport: &T) {
+        let uds = UDSClient::new(transport);
+        match uds.tester_present().await {
+            Ok(()) => self.touch(),
+            Err(e) => {
+                tracing::debug!("TesterPresent keepalive failed, reopening on next command: {e}");
+                self.invalidate();
             }
         }
     }
 }
 
+/// Sleep until `at`, or forever when there is nothing to wait for.
+async fn sleep_until_opt(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 // ─── UDS helpers ────────────────────────────────────────────────────────────
 //
-// Each helper opens the extended diagnostic session before its request.
-// Re-opening per command is deliberate: the ECU drops back to the default
-// session after its S3 timeout (~5 s idle), and `0x10 0x03` is a single
-// cheap round-trip now that the transport itself is never rebuilt.
+// Each calls `session.ensure` rather than opening a session of its own.
 
 async fn uds_read_identification<T: TransportLayer>(
     transport: &T,
+    session: &mut SessionKeeper,
 ) -> Result<BTreeMap<String, String>, String> {
     let uds = UDSClient::new(transport);
-    uds.diagnostic_session_control(0x03)
-        .await
-        .map_err(|e| e.to_string())?;
+    session.ensure(&uds).await?;
 
     // Per-DID failures are non-fatal — not every ECU exposes every record.
     let mut identification: BTreeMap<String, String> = BTreeMap::new();
@@ -641,11 +895,13 @@ async fn uds_read_identification<T: TransportLayer>(
     Ok(identification)
 }
 
-async fn uds_read_did<T: TransportLayer>(transport: &T, did: u16) -> Result<Vec<u8>, String> {
+async fn uds_read_did<T: TransportLayer>(
+    transport: &T,
+    session: &mut SessionKeeper,
+    did: u16,
+) -> Result<Vec<u8>, String> {
     let uds = UDSClient::new(transport);
-    uds.diagnostic_session_control(0x03)
-        .await
-        .map_err(|e| e.to_string())?;
+    session.ensure(&uds).await?;
     uds.read_data_by_identifier(did)
         .await
         .map_err(|e| e.to_string())
@@ -655,12 +911,11 @@ async fn uds_read_did<T: TransportLayer>(transport: &T, did: u16) -> Result<Vec<
 /// dropped; only failing to open the session fails the whole call.
 async fn uds_read_dids<T: TransportLayer>(
     transport: &T,
+    session: &mut SessionKeeper,
     dids: &[u16],
 ) -> Result<BTreeMap<u16, Vec<u8>>, String> {
     let uds = UDSClient::new(transport);
-    uds.diagnostic_session_control(0x03)
-        .await
-        .map_err(|e| e.to_string())?;
+    session.ensure(&uds).await?;
     let mut out = BTreeMap::new();
     for &did in dids {
         match uds.read_data_by_identifier(did).await {
@@ -673,11 +928,12 @@ async fn uds_read_dids<T: TransportLayer>(
     Ok(out)
 }
 
-async fn uds_read_dtcs<T: TransportLayer>(transport: &T) -> Result<Vec<RawDtcEntry>, String> {
+async fn uds_read_dtcs<T: TransportLayer>(
+    transport: &T,
+    session: &mut SessionKeeper,
+) -> Result<Vec<RawDtcEntry>, String> {
     let uds = UDSClient::new(transport);
-    uds.diagnostic_session_control(0x03)
-        .await
-        .map_err(|e| e.to_string())?;
+    session.ensure(&uds).await?;
     // 0x19 0x02 0xFF — ReportDTCByStatusMask, mask = 0xFF (all statuses).
     let resp = uds
         .request(
@@ -694,7 +950,7 @@ async fn uds_read_dtcs<T: TransportLayer>(transport: &T) -> Result<Vec<RawDtcEnt
     // groups (3-byte DTC + 1-byte status).
     let body = &resp[1..];
     let mut out = Vec::with_capacity(body.len() / 4);
-    for chunk in body.chunks_exact(4) {
+    for chunk in body.as_chunks::<4>().0 {
         let dtc_24 = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
         out.push(RawDtcEntry {
             dtc_24,
@@ -707,15 +963,20 @@ async fn uds_read_dtcs<T: TransportLayer>(transport: &T) -> Result<Vec<RawDtcEnt
 /// Clear the fault memory. Which request applies — `14 FF FF FF`,
 /// `14 FF FF 33` or OBD mode `04` — comes from the base variant's resolved
 /// layer stack, so nothing is probed here.
-async fn uds_clear_dtcs<T: TransportLayer>(transport: &T, request: &[u8]) -> Result<(), String> {
+async fn uds_clear_dtcs<T: TransportLayer>(
+    transport: &T,
+    session: &mut SessionKeeper,
+    request: &[u8],
+) -> Result<(), String> {
     let uds = UDSClient::new(transport);
-    uds.diagnostic_session_control(0x03)
-        .await
-        .map_err(|e| e.to_string())?;
+    session.ensure(&uds).await?;
     send_clear(&uds, request).await
 }
 
-async fn send_clear<T: TransportLayer>(uds: &UDSClient<'_, T>, request: &[u8]) -> Result<(), String> {
+async fn send_clear<T: TransportLayer>(
+    uds: &UDSClient<'_, T>,
+    request: &[u8],
+) -> Result<(), String> {
     let (sid, data) = request.split_first().ok_or("empty clear request")?;
     uds.request(*sid, None, (!data.is_empty()).then_some(data))
         .await
@@ -735,7 +996,10 @@ pub async fn clear_dtcs_functional(
 ) -> Result<(), String> {
     let mut config =
         IsoTPConfig::new_from_tx_rx(0, Identifier::from(func_tx), Identifier::from(rx));
-    config.timeout = Duration::from_secs(2);
+    config.timeout = TRANSPORT_TIMEOUT;
+    // A clear answers with several response-pending frames before the final
+    // one, so it gets more slack than a read.
+    let deadline = trace::Deadline::new(Duration::from_secs(5));
 
     match interface {
         // A DoIP entity routes by logical address; `func_tx` is a CAN id.
@@ -743,7 +1007,11 @@ pub async fn clear_dtcs_functional(
              this clear can only be sent over CAN"
             .into()),
         #[cfg(feature = "j2534")]
-        Interface::J2534 { dll, bitrate, native_isotp: true } => {
+        Interface::J2534 {
+            dll,
+            bitrate,
+            native_isotp: true,
+        } => {
             let bitrate_cfg = automotive::can::bitrate::BitrateBuilder::new::<
                 automotive::j2534::J2534CanAdapter,
             >()
@@ -756,28 +1024,117 @@ pub async fn clear_dtcs_functional(
                 config,
             )
             .map_err(|e| e.to_string())?;
-            let result = send_clear(&UDSClient::new(&transport), &request).await;
+            let traced = trace::Traced::new(&transport, deadline);
+            let result = send_clear(&UDSClient::new(&traced), &request).await;
             let _ = tokio::task::spawn_blocking(move || drop(transport)).await;
             result
         }
         other => {
             let adapter = build_can_adapter(&other)?;
             let isotp = IsoTPAdapter::new(&adapter, config);
-            let result = send_clear(&UDSClient::new(&isotp), &request).await;
+            let traced = trace::Traced::new(&isotp, deadline);
+            let result = send_clear(&UDSClient::new(&traced), &request).await;
             let _ = tokio::task::spawn_blocking(move || drop(adapter)).await;
             result
         }
     }
 }
 
+/// Bridges [`UDSClient`] to `mcd_flash`'s channel.
+///
+/// `UDSClient::request` strips the response service id; the flash executor
+/// wants the whole response, so it is put back.
+struct FlashChannel<'a, 'f, T: TransportLayer, F: TransportLayer> {
+    uds: UDSClient<'a, T>,
+    /// The bus-wide channel, when this interface can hold two ISO-TP contexts.
+    functional: Option<&'f F>,
+}
+
+impl<T: TransportLayer, F: TransportLayer> UdsChannel for FlashChannel<'_, '_, T, F> {
+    async fn request(&mut self, request: &[u8]) -> Result<Vec<u8>, mcd_flash::FlashError> {
+        let sid = *request
+            .first()
+            .ok_or_else(|| mcd_flash::FlashError::Transport("empty request".into()))?;
+        // No sub-function is declared, so the client neither inserts nor
+        // strips one and the bytes go out exactly as built.
+        let body = self
+            .uds
+            .request(sid, None, Some(&request[1..]))
+            .await
+            .map_err(|e| mcd_flash::FlashError::Transport(e.to_string()))?;
+        let mut response = Vec::with_capacity(body.len() + 1);
+        response.push(sid | 0x40);
+        response.extend_from_slice(&body);
+        Ok(response)
+    }
+
+    async fn send_functional(&mut self, request: &[u8]) -> Result<(), mcd_flash::FlashError> {
+        let functional = self
+            .functional
+            .ok_or(mcd_flash::FlashError::NoFunctionalChannel)?;
+        functional
+            .send(request)
+            .await
+            .map_err(|e| mcd_flash::FlashError::Transport(e.to_string()))
+    }
+
+    async fn request_functional(
+        &mut self,
+        request: &[u8],
+    ) -> Result<Vec<u8>, mcd_flash::FlashError> {
+        let functional = self
+            .functional
+            .ok_or(mcd_flash::FlashError::NoFunctionalChannel)?;
+        let sid = *request
+            .first()
+            .ok_or_else(|| mcd_flash::FlashError::Transport("empty request".into()))?;
+        // First answer only; the other modules' replies are not ours to read.
+        let body = UDSClient::new(functional)
+            .request(sid, None, Some(&request[1..]))
+            .await
+            .map_err(|e| mcd_flash::FlashError::Transport(e.to_string()))?;
+        let mut response = Vec::with_capacity(body.len() + 1);
+        response.push(sid | 0x40);
+        response.extend_from_slice(&body);
+        Ok(response)
+    }
+}
+
+/// Runs a flash plan to completion in one diagnostic session.
+async fn uds_flash<T: TransportLayer>(
+    transport: &T,
+    session: &mut SessionKeeper,
+    functional: Option<&IsoTPAdapter<'_>>,
+    plan: &FlashPlan,
+    services: &ServicesFile,
+    options: &ExecOptions,
+    progress: &mpsc::UnboundedSender<Progress>,
+) -> Result<(), String> {
+    let uds = UDSClient::new(transport);
+    // The extended session only, matching every other command. `mcd_flash`
+    // switches into the programming session itself, after the ident and
+    // precondition checks — both are refused once the ECU is programming.
+    session.ensure(&uds).await?;
+
+    let functional = functional.map(|f| trace::Traced::new(f, trace::Deadline::new(FLASH_GAP)));
+    let mut channel = FlashChannel {
+        uds,
+        functional: functional.as_ref(),
+    };
+    mcd_flash::flash(&mut channel, plan, services, options, |p| {
+        let _ = progress.send(p);
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 async fn uds_read_freeze_frame<T: TransportLayer>(
     transport: &T,
+    session: &mut SessionKeeper,
     dtc_24: u32,
 ) -> Result<Vec<u8>, String> {
     let uds = UDSClient::new(transport);
-    uds.diagnostic_session_control(0x03)
-        .await
-        .map_err(|e| e.to_string())?;
+    session.ensure(&uds).await?;
     // 0x19 0x06 <DTC hi/mid/lo> 0xFF — reportDTCExtDataRecordByDTCNumber,
     // all records. (Sub-function 0x04 snapshot returns NRC 0x12 on VW ECUs.)
     let dtc = [
@@ -797,6 +1154,7 @@ async fn uds_read_freeze_frame<T: TransportLayer>(
 
 async fn uds_routine_call<T: TransportLayer>(
     transport: &T,
+    session: &mut SessionKeeper,
     sub: RoutineControlType,
     rid: u16,
     data: Option<Vec<u8>>,
@@ -804,9 +1162,7 @@ async fn uds_routine_call<T: TransportLayer>(
     fingerprint: Vec<(u16, Vec<u8>)>,
 ) -> Result<Option<Vec<u8>>, String> {
     let uds = UDSClient::new(transport);
-    uds.diagnostic_session_control(0x03)
-        .await
-        .map_err(|e| e.to_string())?;
+    session.ensure(&uds).await?;
     // SecurityAccess unlock first — it must happen in this session, and the
     // fingerprint writes below may themselves be protected.
     if let Some(code) = login {
@@ -845,15 +1201,14 @@ async fn uds_routine_call<T: TransportLayer>(
 /// as the write rather than relying on an earlier standalone login.
 async fn uds_write_record<T: TransportLayer>(
     transport: &T,
+    session: &mut SessionKeeper,
     login: Option<u32>,
     fingerprint: Vec<(u16, Vec<u8>)>,
     did: u16,
     data: &[u8],
 ) -> Result<(), String> {
     let uds = UDSClient::new(transport);
-    uds.diagnostic_session_control(0x03)
-        .await
-        .map_err(|e| e.to_string())?;
+    session.ensure(&uds).await?;
     if let Some(code) = login {
         uds_security_access(&uds, code)
             .await
@@ -881,15 +1236,14 @@ async fn uds_write_record<T: TransportLayer>(
 /// the unlock is session-scoped, so it must be redone in the same session.
 async fn uds_io_control<T: TransportLayer>(
     transport: &T,
+    session: &mut SessionKeeper,
     login: Option<u32>,
     did: u16,
     control_parameter: u8,
     control_state: &[u8],
 ) -> Result<Vec<u8>, String> {
     let uds = UDSClient::new(transport);
-    uds.diagnostic_session_control(0x03)
-        .await
-        .map_err(|e| e.to_string())?;
+    session.ensure(&uds).await?;
     if let Some(code) = login {
         uds_security_access(&uds, code)
             .await
@@ -938,10 +1292,12 @@ async fn uds_security_access<T: TransportLayer>(
 /// [`uds_security_access`] so the user can validate a numeric code on its
 /// own. The unlock does not outlive this command's session; protected
 /// writes redo the handshake via the `login` field of their own command.
-async fn uds_security_login<T: TransportLayer>(transport: &T, code: u32) -> Result<(), String> {
+async fn uds_security_login<T: TransportLayer>(
+    transport: &T,
+    session: &mut SessionKeeper,
+    code: u32,
+) -> Result<(), String> {
     let uds = UDSClient::new(transport);
-    uds.diagnostic_session_control(0x03)
-        .await
-        .map_err(|e| e.to_string())?;
+    session.ensure(&uds).await?;
     uds_security_access(&uds, code).await
 }

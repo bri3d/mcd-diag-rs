@@ -46,6 +46,12 @@ fn main() -> iced::Result {
         )
         .init();
 
+    // Extract and pack both run on the global pool.
+    tracing::info!(
+        "worker pool: {}",
+        mcd_db::topology::configure_global_pool(None)
+    );
+
     iced::application(State::boot, update, view)
         .title("MCD Data Packager")
         .window_size((900.0_f32, 620.0_f32))
@@ -207,7 +213,11 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 input: PathBuf::from(state.mcd_input.trim()),
                 translations: {
                     let t = state.translations.trim();
-                    if t.is_empty() { None } else { Some(PathBuf::from(t)) }
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(t))
+                    }
                 },
                 out_dir: PathBuf::from(state.out_dir.trim()),
                 postcard: state.build_postcard,
@@ -215,7 +225,11 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             };
             state.log.clear();
             state.last_summary = None;
-            state.progress = ProgressView { label: "starting…".into(), done: 0, total: 0 };
+            state.progress = ProgressView {
+                label: "starting…".into(),
+                done: 0,
+                total: 0,
+            };
             state.running = true;
             state.log(format!(
                 "Starting build: input={}, out={}, postcard={}, json={}",
@@ -245,8 +259,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 } else {
                     format!("FAILED — {summary}")
                 });
-                state.progress.label =
-                    if ok { "done".into() } else { "failed".into() };
+                state.progress.label = if ok { "done".into() } else { "failed".into() };
                 state.progress.done = state.progress.total;
             }
         },
@@ -259,18 +272,16 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
 // ───────────────────────────────── view ──────────────────────────────────────
 
 fn view(state: &State) -> Element<'_, Message> {
-    let path_row = |label: &str,
-                    value: &str,
-                    on_input: fn(String) -> Message,
-                    on_browse: Message| {
-        row![
-            text(label.to_string()).width(Length::Fixed(150.0)),
-            text_input("", value).on_input(on_input).width(Length::Fill),
-            button("Browse…").on_press(on_browse),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-    };
+    let path_row =
+        |label: &str, value: &str, on_input: fn(String) -> Message, on_browse: Message| {
+            row![
+                text(label.to_string()).width(Length::Fixed(150.0)),
+                text_input("", value).on_input(on_input).width(Length::Fill),
+                button("Browse…").on_press(on_browse),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+        };
 
     let inputs = column![
         path_row(
@@ -313,13 +324,9 @@ fn view(state: &State) -> Element<'_, Message> {
         button(text("Build ZIP(s)").size(16)).padding(Padding::from([6, 16]))
     };
 
-    let action_row = row![
-        toggles,
-        space::horizontal(),
-        build_btn,
-    ]
-    .spacing(20)
-    .align_y(Alignment::Center);
+    let action_row = row![toggles, space::horizontal(), build_btn,]
+        .spacing(20)
+        .align_y(Alignment::Center);
 
     let progress_label = if state.running {
         if state.progress.total > 0 {
@@ -347,8 +354,14 @@ fn view(state: &State) -> Element<'_, Message> {
     .spacing(4);
 
     let log_view = scrollable(
-        column(state.log.iter().map(|l| text(l).size(12).into()).collect::<Vec<_>>())
-            .spacing(2),
+        column(
+            state
+                .log
+                .iter()
+                .map(|l| text(l).size(12).into())
+                .collect::<Vec<_>>(),
+        )
+        .spacing(2),
     )
     .anchor_bottom()
     .height(Length::Fill);

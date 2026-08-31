@@ -20,8 +20,13 @@ pub fn extract_variant(
     translations: &Translations,
 ) -> Result<Vec<SectionFile>> {
     let mut files = Vec::new();
-    for dtc_dop in req(&job.variant_layer, "dtc_dops")?.as_list().unwrap_or(&[]) {
-        let Some(dop_name) = dtc_dop.as_str() else { continue };
+    for dtc_dop in req(&job.variant_layer, "dtc_dops")?
+        .as_list()
+        .unwrap_or(&[])
+    {
+        let Some(dop_name) = dtc_dop.as_str() else {
+            continue;
+        };
 
         // The DTC-DOP reference carries no pool id — resolve it through the
         // variant's own layer data only.
@@ -32,9 +37,13 @@ pub fn extract_variant(
         let dop = project.load_dop_without_pool_id(&layers, &Value::Obj(reference))?;
 
         let mut dtcs = Vec::new();
-        for entry in req(&dop, "diag_trouble_codes_ref_map")?.as_list().unwrap_or(&[]) {
-            let trouble_code =
-                req(entry, "map_key")?.as_int().ok_or_else(|| perr("DTC map_key not int"))?;
+        for entry in req(&dop, "diag_trouble_codes_ref_map")?
+            .as_list()
+            .unwrap_or(&[])
+        {
+            let trouble_code = req(entry, "map_key")?
+                .as_int()
+                .ok_or_else(|| perr("DTC map_key not int"))?;
             let dtc = project.load_object_by_reference(req(entry, "reference")?)?;
             if field(&dtc, "trouble_code").and_then(Value::as_int) != Some(trouble_code) {
                 return Err(perr("DTC trouble code does not match map key"));

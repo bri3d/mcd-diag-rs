@@ -177,9 +177,10 @@ impl InstallationCatalog {
                     .as_deref()
                     .filter(|id| id.starts_with("SFT"))
                     .map(str::to_string);
-                let entry = nodes
-                    .entry(node)
-                    .or_insert_with(|| NodeDef { node, ..NodeDef::default() });
+                let entry = nodes.entry(node).or_insert_with(|| NodeDef {
+                    node,
+                    ..NodeDef::default()
+                });
                 if entry.sft_id.is_none() && sft_id.is_some() {
                     entry.name = param.translated_name.clone().filter(|s| !s.is_empty());
                     entry.sft_id = sft_id;
@@ -193,9 +194,10 @@ impl InstallationCatalog {
                 // The whole node space exists here, just unnamed; other
                 // tables on the same ECU may still name some of it.
                 for node in 0..NODE_COUNT {
-                    nodes
-                        .entry(node as u8)
-                        .or_insert_with(|| NodeDef { node: node as u8, ..NodeDef::default() });
+                    nodes.entry(node as u8).or_insert_with(|| NodeDef {
+                        node: node as u8,
+                        ..NodeDef::default()
+                    });
                 }
                 Layout::Repeating((*def).clone())
             } else {
@@ -347,7 +349,9 @@ impl NodeResolver {
         // wins regardless of map order.
         let mut by_sft: HashMap<String, String> = HashMap::new();
         for (bv, link) in &table.links {
-            let Some(sft) = link.long_name_id.clone() else { continue };
+            let Some(sft) = link.long_name_id.clone() else {
+                continue;
+            };
             let is_uds = table
                 .addresses
                 .get(bv)
@@ -376,8 +380,16 @@ impl NodeResolver {
             .filter(|(_, a)| a.protocol == crate::model::Protocol::Uds)
             .map(|(bv, a)| (a.tx, bv.clone()))
             .collect();
-        let addresses = table.addresses.iter().map(|(bv, a)| (bv.clone(), *a)).collect();
-        NodeResolver { by_sft, by_tx, addresses }
+        let addresses = table
+            .addresses
+            .iter()
+            .map(|(bv, a)| (bv.clone(), *a))
+            .collect();
+        NodeResolver {
+            by_sft,
+            by_tx,
+            addresses,
+        }
     }
 
     /// The base variant a node names, with its CAN addresses.
@@ -421,7 +433,10 @@ fn is_repeating_table(structure: &Structure) -> bool {
     let [only] = structure.parameters.as_slice() else {
         return false;
     };
-    let Some(Dop::EndOfPdu { structure: element, .. }) = only.dop.as_ref() else {
+    let Some(Dop::EndOfPdu {
+        structure: element, ..
+    }) = only.dop.as_ref()
+    else {
         return false;
     };
     // A fixed-size element of plain leaf parameters — anything else and
@@ -488,8 +503,14 @@ mod tests {
 
     #[test]
     fn node_numbers_parse_from_both_naming_shapes() {
-        assert_eq!(node_of("Gateway_Component_List_Present_Node_0x76"), Some(0x76));
-        assert_eq!(node_of("Gateway_Component_List_Allocation_Node__0x01"), Some(0x01));
+        assert_eq!(
+            node_of("Gateway_Component_List_Present_Node_0x76"),
+            Some(0x76)
+        );
+        assert_eq!(
+            node_of("Gateway_Component_List_Allocation_Node__0x01"),
+            Some(0x01)
+        );
         assert_eq!(node_of("Something_Else_0xAB"), None);
         assert_eq!(node_of("Gateway_Component_List_Present"), None);
     }
@@ -532,7 +553,10 @@ mod tests {
         let catalog = InstallationCatalog::build([&mwb]);
         assert_eq!(catalog.columns.len(), 2);
         assert_eq!(catalog.nodes.len(), 3);
-        assert_eq!(catalog.nodes[&0x01].name.as_deref(), Some("Engine electronics"));
+        assert_eq!(
+            catalog.nodes[&0x01].name.as_deref(),
+            Some("Engine electronics")
+        );
 
         // present = 0b011 (nodes 0 and 1), specified = 0b101 (nodes 0 and 2).
         let responses = BTreeMap::from([(PRESENT, vec![0b011]), (SPECIFIED, vec![0b101])]);
@@ -593,8 +617,10 @@ mod tests {
         // Two bytes: node 0 and node 9 set.
         let responses = BTreeMap::from([(PRESENT, vec![0b0000_0001u8, 0b0000_0010])]);
         let rows = catalog.join(&responses, None);
-        let by_node: BTreeMap<u8, bool> =
-            rows.iter().filter_map(|r| Some((r.node, r.flag(PRESENT)?))).collect();
+        let by_node: BTreeMap<u8, bool> = rows
+            .iter()
+            .filter_map(|r| Some((r.node, r.flag(PRESENT)?)))
+            .collect();
         assert_eq!(by_node.len(), 16, "two bytes describe sixteen nodes");
         assert!(by_node[&0], "node 0 (byte 0 bit 0) should be set");
         assert!(by_node[&9], "node 9 (byte 1 bit 1) should be set");
@@ -605,45 +631,87 @@ mod tests {
 
     #[test]
     fn resolves_by_text_id_then_by_can_id() {
-        let mut table = RoutingTable { platform: "X".into(), ..RoutingTable::default() };
+        let mut table = RoutingTable {
+            platform: "X".into(),
+            ..RoutingTable::default()
+        };
         table.addresses.insert(
             "BV_EnginContrModul1UDS".into(),
-            CanAddresses { tx: 0x7E0, rx: 0x7E8, ..Default::default() },
+            CanAddresses {
+                tx: 0x7E0,
+                rx: 0x7E8,
+                ..Default::default()
+            },
         );
         table.addresses.insert(
             "BV_CentrElectUDS".into(),
-            CanAddresses { tx: 0x70E, rx: 0x778, ..Default::default() },
+            CanAddresses {
+                tx: 0x70E,
+                rx: 0x778,
+                ..Default::default()
+            },
         );
         // A TP2.0 stub shares the setup id with every other KWP module — it
         // must not win the CAN-id lookup for node 0x00.
         table.addresses.insert(
             "BV_LegacyKWP2000CAN20".into(),
-            CanAddresses { tx: 0x200, rx: 0x201, protocol: Protocol::Kwp2000Tp20, ..Default::default() },
+            CanAddresses {
+                tx: 0x200,
+                rx: 0x201,
+                protocol: Protocol::Kwp2000Tp20,
+                ..Default::default()
+            },
         );
         table.links.insert(
             "BV_EnginContrModul1UDS".into(),
-            LogicalLink { long_name_id: Some("SFT00001".into()), ..LogicalLink::default() },
+            LogicalLink {
+                long_name_id: Some("SFT00001".into()),
+                ..LogicalLink::default()
+            },
         );
         // A KWP sibling sharing the text id must not win — and it sorts first.
         table.addresses.insert(
             "BV_EnginContrModul1KWP2000CAN20".into(),
-            CanAddresses { tx: 0x200, rx: 0x201, protocol: Protocol::Kwp2000Tp20, ..Default::default() },
+            CanAddresses {
+                tx: 0x200,
+                rx: 0x201,
+                protocol: Protocol::Kwp2000Tp20,
+                ..Default::default()
+            },
         );
         table.links.insert(
             "BV_EnginContrModul1KWP2000CAN20".into(),
-            LogicalLink { long_name_id: Some("SFT00001".into()), ..LogicalLink::default() },
+            LogicalLink {
+                long_name_id: Some("SFT00001".into()),
+                ..LogicalLink::default()
+            },
         );
         let resolver = NodeResolver::new(&table);
 
         // By text id — note the node number (0x76) is *not* 0x700+0x0E.
-        let engine = NodeDef { node: 0x76, name: None, sft_id: Some("SFT00001".into()) };
-        assert_eq!(resolver.resolve(&engine).unwrap().0, "BV_EnginContrModul1UDS");
+        let engine = NodeDef {
+            node: 0x76,
+            name: None,
+            sft_id: Some("SFT00001".into()),
+        };
+        assert_eq!(
+            resolver.resolve(&engine).unwrap().0,
+            "BV_EnginContrModul1UDS"
+        );
 
         // By CAN id — an unnamed node still resolves through 0x700 + node.
-        let bcm = NodeDef { node: 0x0E, name: None, sft_id: None };
+        let bcm = NodeDef {
+            node: 0x0E,
+            name: None,
+            sft_id: None,
+        };
         assert_eq!(resolver.resolve(&bcm).unwrap().0, "BV_CentrElectUDS");
 
-        let unknown = NodeDef { node: 0x33, name: None, sft_id: None };
+        let unknown = NodeDef {
+            node: 0x33,
+            name: None,
+            sft_id: None,
+        };
         assert!(resolver.resolve(&unknown).is_none());
     }
 }

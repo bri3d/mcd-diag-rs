@@ -40,6 +40,32 @@ defaults:
     shell: bash
 
 jobs:
+  # Formatting + lints, gated exactly as the local `just lint` / pre-commit hook.
+  # Windows-hosted because the `j2534` feature is Windows-only, and --all-features
+  # is what covers the GUI's J2534 paths and mcd-db's `tools` binaries.
+  lint:
+    name: lint (fmt + clippy)
+    runs-on: windows-latest
+    permissions:
+      contents: read  # only needs to check out the repository
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Select Rust stable toolchain
+        run: |
+          rustup default stable
+          rustup component add rustfmt clippy
+          cargo --version
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
   build:
     name: build ${{ matrix.package }} (${{ matrix.name }})
     runs-on: ${{ matrix.os }}

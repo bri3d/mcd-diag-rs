@@ -117,9 +117,15 @@ mod tests {
         // Zero seed → the key is just the code, in the seed's width.
         assert_eq!(compute_key(&[0, 0, 0, 0], 12345), [0x00, 0x00, 0x30, 0x39]);
         // Carry across a byte boundary.
-        assert_eq!(compute_key(&[0x00, 0x00, 0xFF, 0xFF], 1), [0x00, 0x01, 0x00, 0x00]);
+        assert_eq!(
+            compute_key(&[0x00, 0x00, 0xFF, 0xFF], 1),
+            [0x00, 0x01, 0x00, 0x00]
+        );
         // Carry-out of the top byte wraps.
-        assert_eq!(compute_key(&[0xFF, 0xFF, 0xFF, 0xFF], 1), [0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(
+            compute_key(&[0xFF, 0xFF, 0xFF, 0xFF], 1),
+            [0x00, 0x00, 0x00, 0x00]
+        );
         // A 2-byte seed stays 2 bytes.
         assert_eq!(compute_key(&[0x12, 0x34], 0x1111), [0x23, 0x45]);
     }

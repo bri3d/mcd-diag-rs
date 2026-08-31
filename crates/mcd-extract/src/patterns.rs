@@ -15,7 +15,10 @@ pub fn extract_variant(project: &Project, job: &VariantJob) -> Result<Option<Sec
     if job.is_base {
         return Ok(None);
     }
-    let reference = job.variant_reference.as_ref().ok_or_else(|| perr("variant has no reference"))?;
+    let reference = job
+        .variant_reference
+        .as_ref()
+        .ok_or_else(|| perr("variant has no reference"))?;
     let ev = project.load_object_by_reference(reference)?;
     let ecu = req(&ev, "ecu")?;
 
@@ -24,7 +27,10 @@ pub fn extract_variant(project: &Project, job: &VariantJob) -> Result<Option<Sec
         let mut file_identifier = J::Null;
         let mut file_version = J::Null;
         let mut subsystem_part_number = J::Null;
-        for param in req(matching_pattern, "matching_parameters")?.as_list().unwrap_or(&[]) {
+        for param in req(matching_pattern, "matching_parameters")?
+            .as_list()
+            .unwrap_or(&[])
+        {
             let object_id = field(req(param, "diag_com_primitive_ref")?, "attrib_obj_ref")
                 .and_then(|a| field(a, "object_id"))
                 .and_then(Value::as_str);

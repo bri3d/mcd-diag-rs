@@ -75,7 +75,10 @@ fn index_scans_platforms() {
     };
     assert!(!idx.platforms.is_empty(), "no platforms indexed");
     let total_bvs: usize = idx.platforms.values().map(|p| p.base_variants.len()).sum();
-    assert!(total_bvs > 50, "expected many base variants, got {total_bvs}");
+    assert!(
+        total_bvs > 50,
+        "expected many base variants, got {total_bvs}"
+    );
 }
 
 #[test]
@@ -105,7 +108,10 @@ fn decodes_a_did_end_to_end() {
         return;
     };
     let rows = decode_did(def, &[0u8]);
-    assert!(!rows.is_empty(), "decoder produced no rows for DID 0x{did:04X}");
+    assert!(
+        !rows.is_empty(),
+        "decoder produced no rows for DID 0x{did:04X}"
+    );
     for r in &rows {
         if let DecodedValue::Error(msg) = &r.value {
             panic!("decode error on DID 0x{did:04X}: {} ({msg})", r.name);
@@ -137,10 +143,16 @@ fn loads_patterns_and_matches() {
         .expect("at least one BV with patterns");
     let patterns = bv.load_patterns();
     let first = &patterns[0];
-    assert!(!first.matching.is_empty(), "pattern has no matching entries");
+    assert!(
+        !first.matching.is_empty(),
+        "pattern has no matching entries"
+    );
     let id = &first.matching[0].odx_file_identifier;
     let ver = &first.matching[0].odx_file_version;
-    assert!(match_variant(&patterns, id, ver).is_some(), "self-match failed");
+    assert!(
+        match_variant(&patterns, id, ver).is_some(),
+        "self-match failed"
+    );
     assert!(
         match_variant(&patterns, id, "doesnotexist").is_some(),
         "identifier-only fallback failed"
@@ -155,7 +167,9 @@ fn loads_every_section_for_one_ev() {
     // `Some(Err)` (a failure).
     for platform in idx.platforms.values() {
         for bv in platform.base_variants.values() {
-            let Some(ev) = bv.ev_pids.keys().next() else { continue };
+            let Some(ev) = bv.ev_pids.keys().next() else {
+                continue;
+            };
             if let Some(r) = bv.load_ev_pids(ev) {
                 r.expect("EV PIDs parse");
             }
@@ -236,9 +250,18 @@ fn full_tree_loads() {
                 check!(format!("{p}/{b}/{ev} DTCs"), bv.load_ev_dtcs(ev));
                 check!(format!("{p}/{b}/{ev} Adapts"), bv.load_ev_adapts(ev));
                 check!(format!("{p}/{b}/{ev} Coding"), bv.load_ev_coding(ev));
-                check!(format!("{p}/{b}/{ev} FreezeFrame"), bv.load_ev_freezeframe(ev));
-                check!(format!("{p}/{b}/{ev} BasicSettings"), bv.load_ev_basic_settings(ev));
-                check!(format!("{p}/{b}/{ev} OutputTests"), bv.load_ev_output_tests(ev));
+                check!(
+                    format!("{p}/{b}/{ev} FreezeFrame"),
+                    bv.load_ev_freezeframe(ev)
+                );
+                check!(
+                    format!("{p}/{b}/{ev} BasicSettings"),
+                    bv.load_ev_basic_settings(ev)
+                );
+                check!(
+                    format!("{p}/{b}/{ev} OutputTests"),
+                    bv.load_ev_output_tests(ev)
+                );
             }
             // Patterns: `load_patterns` swallows errors, so parse each file
             // directly to surface any deserialization failure.
@@ -270,7 +293,12 @@ fn full_tree_loads() {
         errors.is_empty(),
         "section load failures ({}):\n{}",
         errors.len(),
-        errors.iter().take(40).cloned().collect::<Vec<_>>().join("\n"),
+        errors
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
     );
 }
 
@@ -304,13 +332,14 @@ fn gateway_installation_list_builds_and_resolves() {
     // "ECU present Bit N" shape doesn't decide the test.
     let mut catalog = InstallationCatalog::default();
     for ev in bv.ev_pids.keys() {
-        let Some(Ok(mwb)) = bv.load_ev_pids(ev) else { continue };
+        let Some(Ok(mwb)) = bv.load_ev_pids(ev) else {
+            continue;
+        };
         let adapts = match bv.load_ev_adapts(ev) {
             Some(Ok(v)) => v,
             _ => Vec::new(),
         };
-        let from_mwb: BTreeMap<u16, &DidDef> =
-            mwb.dids.iter().map(|(d, def)| (*d, def)).collect();
+        let from_mwb: BTreeMap<u16, &DidDef> = mwb.dids.iter().map(|(d, def)| (*d, def)).collect();
         let from_adapts: BTreeMap<u16, &DidDef> =
             adapts.iter().map(|def| (def.did_u16(), def)).collect();
         let built = InstallationCatalog::build([&from_mwb, &from_adapts]);
@@ -318,7 +347,10 @@ fn gateway_installation_list_builds_and_resolves() {
             catalog = built;
         }
     }
-    assert!(!catalog.is_empty(), "{platform}: gateway published no node tables");
+    assert!(
+        !catalog.is_empty(),
+        "{platform}: gateway published no node tables"
+    );
     assert!(
         catalog.nodes.len() > 100,
         "{platform}: only {} nodes — expected a full 255-entry table",
@@ -331,8 +363,8 @@ fn gateway_installation_list_builds_and_resolves() {
         .iter()
         .map(|c| (c.did, vec![0xFFu8; 256]))
         .collect();
-    let table = mcd_db::routing::load_routing(&idx.source, platform)
-        .expect("platform routing table");
+    let table =
+        mcd_db::routing::load_routing(&idx.source, platform).expect("platform routing table");
     let resolver = NodeResolver::new(&table);
     let rows = catalog.join(&responses, Some(&resolver));
 
@@ -363,14 +395,20 @@ fn gateway_installation_list_builds_and_resolves() {
 
     let named = rows.iter().filter(|r| r.name.is_some()).count();
     let resolved = rows.iter().filter(|r| r.base_variant.is_some()).count();
-    eprintln!("{platform}: {} nodes, {named} named, {resolved} resolved to a BV", rows.len());
+    eprintln!(
+        "{platform}: {} nodes, {named} named, {resolved} resolved to a BV",
+        rows.len()
+    );
     // The gateway is always in the table and always resolves — to itself.
     let gateway = rows
         .iter()
         .find(|r| r.base_variant.as_deref() == Some("BV_GatewUDS"))
         .unwrap_or_else(|| panic!("{platform}: the gateway did not resolve to its own BV"));
     assert!(gateway.addresses.expect("gateway addresses").tx != 0);
-    assert!(resolved >= 10, "{platform}: only {resolved} nodes resolved to a base variant");
+    assert!(
+        resolved >= 10,
+        "{platform}: only {resolved} nodes resolved to a base variant"
+    );
 }
 
 /// The naming path, which the sweep above may not reach: an MQB platform whose
@@ -397,14 +435,15 @@ fn vw37x_gateway_names_and_resolves_its_nodes() {
     let mut best = InstallationCatalog::default();
     let mut best_named = 0usize;
     for ev in bv.ev_pids.keys() {
-        let Some(Ok(mwb)) = bv.load_ev_pids(ev) else { continue };
+        let Some(Ok(mwb)) = bv.load_ev_pids(ev) else {
+            continue;
+        };
         let adapts = match bv.load_ev_adapts(ev) {
             Some(Ok(v)) => v,
             _ => Vec::new(),
         };
         let from_mwb: BTreeMap<u16, &DidDef> = mwb.dids.iter().map(|(d, f)| (*d, f)).collect();
-        let from_adapts: BTreeMap<u16, &DidDef> =
-            adapts.iter().map(|f| (f.did_u16(), f)).collect();
+        let from_adapts: BTreeMap<u16, &DidDef> = adapts.iter().map(|f| (f.did_u16(), f)).collect();
         let built = InstallationCatalog::build([&from_mwb, &from_adapts]);
         let named = built.nodes.values().filter(|n| n.name.is_some()).count();
         if named > best_named {
@@ -412,30 +451,49 @@ fn vw37x_gateway_names_and_resolves_its_nodes() {
             best = built;
         }
     }
-    assert!(best_named > 50, "VW37X gateway named only {best_named} nodes");
+    assert!(
+        best_named > 50,
+        "VW37X gateway named only {best_named} nodes"
+    );
 
     let table = mcd_db::routing::load_routing(&idx.source, "VW37X").expect("VW37X routing");
     let resolver = NodeResolver::new(&table);
-    let responses: BTreeMap<u16, Vec<u8>> =
-        best.columns.iter().map(|c| (c.did, vec![0xFFu8; 256])).collect();
+    let responses: BTreeMap<u16, Vec<u8>> = best
+        .columns
+        .iter()
+        .map(|c| (c.did, vec![0xFFu8; 256]))
+        .collect();
     let rows = best.join(&responses, Some(&resolver));
 
     let by_node = |n: u8| rows.iter().find(|r| r.node == n).expect("node present");
     // Node 0x76 is the engine — via its SFT id, *not* 0x700 + 0x76.
     let engine = by_node(0x76);
     assert_eq!(engine.name.as_deref(), Some("Engine electronics"));
-    assert_eq!(engine.base_variant.as_deref(), Some("BV_EnginContrModul1UDS"));
+    assert_eq!(
+        engine.base_variant.as_deref(),
+        Some("BV_EnginContrModul1UDS")
+    );
     assert_eq!(engine.addresses.unwrap().tx, 0x7E0);
     // Node 0x0E is the BCM, on the plain 0x700 + node rule.
-    assert_eq!(by_node(0x0E).base_variant.as_deref(), Some("BV_CentrElectUDS"));
+    assert_eq!(
+        by_node(0x0E).base_variant.as_deref(),
+        Some("BV_CentrElectUDS")
+    );
     // Node 0xE0 collides with the engine's request id under that rule and
     // must not claim it.
-    assert_eq!(by_node(0xE0).base_variant, None, "node 0xE0 stole the engine's id");
+    assert_eq!(
+        by_node(0xE0).base_variant,
+        None,
+        "node 0xE0 stole the engine's id"
+    );
     // The gateway's own row decodes (the bit-0 / bit-16 quirk).
     assert_eq!(by_node(0x10).flag(PRESENT), Some(true));
 
     let resolved = rows.iter().filter(|r| r.base_variant.is_some()).count();
-    eprintln!("VW37X: {} nodes, {best_named} named, {resolved} resolved", rows.len());
+    eprintln!(
+        "VW37X: {} nodes, {best_named} named, {resolved} resolved",
+        rows.len()
+    );
     assert!(resolved >= 50, "VW37X resolved only {resolved} nodes");
 }
 
@@ -456,7 +514,10 @@ fn vw37x_fault_clears_match_the_layer_stack() {
         return;
     };
     let clears = |bv: &str| {
-        let bv = platform.base_variants.get(bv).expect("base variant present");
+        let bv = platform
+            .base_variants
+            .get(bv)
+            .expect("base variant present");
         let Some(file) = bv.load_services() else {
             panic!("no Services file — re-run `just package-data`");
         };
@@ -464,7 +525,11 @@ fn vw37x_fault_clears_match_the_layer_stack() {
     };
 
     let ecm = clears("BV_EnginContrModul1UDS");
-    assert_eq!(ecm.len(), 1, "ECM should have exactly one fault clear: {ecm:?}");
+    assert_eq!(
+        ecm.len(),
+        1,
+        "ECM should have exactly one fault clear: {ecm:?}"
+    );
     assert_eq!(ecm[0].request, vec![0x04]);
     assert_eq!(ecm[0].addressing, Addressing::Functional);
 

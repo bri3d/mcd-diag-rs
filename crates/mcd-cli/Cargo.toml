@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 mcd-extract.workspace = true
+# Worker-pool sizing only (`topology`); no ZIP or fixture machinery.
+mcd-db = { workspace = true, features = ["pool"] }
 mcd-objects.workspace = true
 mcd-pbl.workspace = true
 mcd-strings.workspace = true

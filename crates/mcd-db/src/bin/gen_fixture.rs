@@ -42,7 +42,10 @@ use mcd_db::synth::synth_structure;
 use mcd_db::{mwb, routing};
 
 #[derive(Debug, Parser)]
-#[command(version, about = "Generate an interactive FakeCanAdapter fixture from MCD data")]
+#[command(
+    version,
+    about = "Generate an interactive FakeCanAdapter fixture from MCD data"
+)]
 struct Args {
     /// Path to the MCD data — either a loose `MCD_Data_Output` directory
     /// or a packed `MCD_Data_Output.zip` (anything with a `.zip` extension
@@ -121,7 +124,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     // `RoutingCache::get` reads `Routing/<platform>/routing.json` and falls
     // back to the ECM defaults (with a warning) when the BV isn't listed.
     let addr = routing::RoutingCache::new().get(&idx.source, &args.platform, &args.bv);
-    tracing::info!(tx = format!("0x{:X}", addr.tx), rx = format!("0x{:X}", addr.rx), "CAN addresses");
+    tracing::info!(
+        tx = format!("0x{:X}", addr.tx),
+        rx = format!("0x{:X}", addr.rx),
+        "CAN addresses"
+    );
 
     // ── Build the fixture body ─────────────────────────────────────────────
     let mut fx = Fixture::new(addr.tx, addr.rx);
@@ -156,7 +163,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(r) => emit_dids(&mut fx, r?.iter()),
         None => 0,
     };
-    tracing::info!(adapt_count, coding_count, "emitted adaptation / coding DIDs");
+    tracing::info!(
+        adapt_count,
+        coding_count,
+        "emitted adaptation / coding DIDs"
+    );
 
     // Remaining well-known identification DIDs not covered above.
     let mut id_count = 0;
@@ -214,7 +225,13 @@ struct Fixture {
 
 impl Fixture {
     fn new(tx: u32, rx: u32) -> Self {
-        Fixture { tx, rx, body: String::new(), emitted: BTreeSet::new(), entry_count: 0 }
+        Fixture {
+            tx,
+            rx,
+            body: String::new(),
+            emitted: BTreeSet::new(),
+            entry_count: 0,
+        }
     }
 
     /// Whether a `0x22` read for `did` has already been emitted.
@@ -396,7 +413,11 @@ fn pick_pattern<'a>(
     }
     Err(format!(
         "EV '{wanted}' not found. Available: {}",
-        patterns.iter().map(|p| p.short_name.as_str()).collect::<Vec<_>>().join(", ")
+        patterns
+            .iter()
+            .map(|p| p.short_name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     )
     .into())
 }
@@ -421,20 +442,20 @@ fn sample_id_value(record: &mqb_modules::DataRecord) -> Vec<u8> {
         return vec![0x00, 0x00, 0x00, 0x00];
     }
     let text: &str = match record.address {
-        0xF190 => "WVWZZZ3CZJE000000", // VIN (17 chars)
-        0xF187 => "5G0906259Q",        // VW spare part number
-        0xF189 => "0001",              // application software version
-        0xF191 => "5G0906259",         // ECU hardware number
-        0xF1A3 => "H05",               // ECU hardware version
-        0xF197 => "ENGINE SYSTEM",     // system name / engine type
-        0xF1AD => "DLAA",              // engine code letters
-        0xF1AA => "VW",                // workshop system name
-        0xF18C => "VWX0000000000000",  // ECU serial number
+        0xF190 => "WVWZZZ3CZJE000000",    // VIN (17 chars)
+        0xF187 => "5G0906259Q",           // VW spare part number
+        0xF189 => "0001",                 // application software version
+        0xF191 => "5G0906259",            // ECU hardware number
+        0xF1A3 => "H05",                  // ECU hardware version
+        0xF197 => "ENGINE SYSTEM",        // system name / engine type
+        0xF1AD => "DLAA",                 // engine code letters
+        0xF1AA => "VW",                   // workshop system name
+        0xF18C => "VWX0000000000000",     // ECU serial number
         0xF17C => "00000000000000000000", // FAZIT identification string
-        0xF1F4 => "BL_0001",           // boot loader identification
-        0xF804 => "CALID00000000",     // calibration ID
-        0xF17E => "0000",              // production change number
-        0xF1AB => "0001",              // logical software block version
+        0xF1F4 => "BL_0001",              // boot loader identification
+        0xF804 => "CALID00000000",        // calibration ID
+        0xF17E => "0000",                 // production change number
+        0xF1AB => "0001",                 // logical software block version
         _ => "0000",
     };
     text.as_bytes().to_vec()

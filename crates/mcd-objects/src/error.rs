@@ -14,8 +14,13 @@ pub enum ObjError {
     #[error("native string stored as a hash (unsupported)")]
     NativeStringHash,
     #[error("{object}: {detail}")]
-    Assert { object: &'static str, detail: String },
-    #[error("object {object} not fully consumed: {remaining} bytes left (expected 3-byte trailer)")]
+    Assert {
+        object: &'static str,
+        detail: String,
+    },
+    #[error(
+        "object {object} not fully consumed: {remaining} bytes left (expected 3-byte trailer)"
+    )]
     Trailing { object: String, remaining: usize },
 }
 
@@ -23,6 +28,9 @@ pub type Result<T> = std::result::Result<T, ObjError>;
 
 impl ObjError {
     pub(crate) fn assert(object: &'static str, detail: impl Into<String>) -> ObjError {
-        ObjError::Assert { object, detail: detail.into() }
+        ObjError::Assert {
+            object,
+            detail: detail.into(),
+        }
     }
 }

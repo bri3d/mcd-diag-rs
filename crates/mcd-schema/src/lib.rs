@@ -132,7 +132,9 @@ impl Limit {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Limit", tag = "type", rename_all = "SCREAMING-KEBAB-CASE")]
 enum LimitJson {
-    Closed { value: JsonValue },
+    Closed {
+        value: JsonValue,
+    },
     Infinite,
     #[serde(other)]
     Other,
@@ -317,7 +319,10 @@ impl LeafDop {
     }
     /// Big-endian flag (default `true` if unspecified or unknown).
     pub fn is_big_endian(&self) -> bool {
-        !matches!(self.endianness.as_deref(), Some("little" | "LITTLE" | "LSB"))
+        !matches!(
+            self.endianness.as_deref(),
+            Some("little" | "LITTLE" | "LSB")
+        )
     }
 }
 
@@ -487,11 +492,21 @@ impl Dop {
         match self {
             Dop::Structure(s) => Some(s),
             Dop::EndOfPdu { structure, .. } => Some(structure),
-            Dop::StaticField { basic_structure, structure, .. }
-            | Dop::DynamicLengthField { basic_structure, structure, .. }
-            | Dop::DynamicEndmarkerField { basic_structure, structure, .. } => {
-                structure.as_deref().or(basic_structure.as_deref())
+            Dop::StaticField {
+                basic_structure,
+                structure,
+                ..
             }
+            | Dop::DynamicLengthField {
+                basic_structure,
+                structure,
+                ..
+            }
+            | Dop::DynamicEndmarkerField {
+                basic_structure,
+                structure,
+                ..
+            } => structure.as_deref().or(basic_structure.as_deref()),
             _ => None,
         }
     }
@@ -515,6 +530,8 @@ pub struct MuxCase {
 /// * `RESERVED` — fixed padding; carries a `default_value`.
 /// * `CODED-CONST` / `PHYS-CONST` — fixed; the value is in `constant`.
 /// * `SYSTEM` — a tester-supplied system parameter named by `sysparam`.
+/// * `MATCHING-REQUEST-PARAM` — response only: a slice of the request echoed
+///   back, located by `request_byte_position` and `byte_length`. No DOP.
 ///
 /// Both `default_value` and `constant` are `{ "data_type", "value" }`
 /// wrapper objects (or `null`) — use [`Parameter::default_scalar`] /
@@ -548,6 +565,12 @@ pub struct Parameter {
     /// System-parameter name, present only for `SYSTEM` parameters.
     #[serde(default)]
     pub sysparam: Option<String>,
+    /// Where in the *request* a `MATCHING-REQUEST-PARAM` copies from.
+    #[serde(default)]
+    pub request_byte_position: Option<u32>,
+    /// How many bytes a `MATCHING-REQUEST-PARAM` copies.
+    #[serde(default)]
+    pub byte_length: Option<u32>,
     /// The parameter's DOP.  A handful of records carry an unresolvable DOP
     /// the extractor flags as `{ "#error": ... }`; that deserialises to
     /// `None` here rather than failing the whole file (see [`de_dop`]).
@@ -740,7 +763,10 @@ impl FreezeFrameRecord {
     /// The `[lower, upper]` record-id range — `None` when either bound is a
     /// non-numeric string (such a record matches no numeric record id).
     pub fn id_range(&self) -> Option<(u32, u32)> {
-        Some((ff_limit_u32(&self.lower_limit)?, ff_limit_u32(&self.upper_limit)?))
+        Some((
+            ff_limit_u32(&self.lower_limit)?,
+            ff_limit_u32(&self.upper_limit)?,
+        ))
     }
 }
 
@@ -816,7 +842,6 @@ pub struct OutputTest {
     pub control_data: Option<Structure>,
 }
 
-
 // Services
 
 /// A service's `CP_RequestAddrMode`.
@@ -849,6 +874,10 @@ pub struct DiagService {
     pub source_layer: String,
     /// The request's parameter list.
     pub request: Option<Structure>,
+    /// The positive response's parameter list — the layout to decode a reply
+    /// with. Absent when the service declares no positive response.
+    #[serde(default)]
+    pub pos_response: Option<Structure>,
     /// The request encoded from its database constants and defaults.
     /// `None` when a parameter needs a caller-supplied value.
     #[serde(default, with = "hex_bytes")]
@@ -1049,7 +1078,6 @@ mod hex_u16 {
     }
 }
 
-
 /// [`hex_u32`] for an optional id.
 mod hex_u32_opt {
     use serde::{Deserialize, Deserializer, Serializer};
@@ -1067,8 +1095,13 @@ mod hex_u32_opt {
             let Some(s) = Option::<String>::deserialize(d)? else {
                 return Ok(None);
             };
-            let body = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(&s);
-            u32::from_str_radix(body, 16).map(Some).map_err(serde::de::Error::custom)
+            let body = s
+                .strip_prefix("0x")
+                .or_else(|| s.strip_prefix("0X"))
+                .unwrap_or(&s);
+            u32::from_str_radix(body, 16)
+                .map(Some)
+                .map_err(serde::de::Error::custom)
         } else {
             Option::<u32>::deserialize(d)
         }
@@ -1140,7 +1173,9 @@ mod tests {
                 formula: None,
             }],
             internal_constraint: Some(Constraint {
-                lower_limit: Some(Limit::Closed { value: JsonValue(json!(0)) }),
+                lower_limit: Some(Limit::Closed {
+                    value: JsonValue(json!(0)),
+                }),
                 upper_limit: Some(Limit::Infinite),
                 scale_constraints: vec![],
             }),
@@ -1170,6 +1205,8 @@ mod tests {
                     default_value: Some(JsonValue(json!({ "data_type": "A_UINT32", "value": 3 }))),
                     constant: None,
                     sysparam: None,
+                    request_byte_position: None,
+                    byte_length: None,
                     dop: Some(Dop::Leaf(Box::new(leaf))),
                 }],
             },
@@ -1187,7 +1224,10 @@ mod tests {
         // `JsonValue` stays a bare value, `CanAddresses` a hex string.
         assert!(text.contains(r#""value":3"#), "{text}");
         // Resolved ODIS names ride alongside the MCD engineering names.
-        assert!(text.contains(r#""translated_name":"Engine electronics""#), "{text}");
+        assert!(
+            text.contains(r#""translated_name":"Engine electronics""#),
+            "{text}"
+        );
 
         let back: DidDef = serde_json::from_str(&text).unwrap();
         assert_eq!(
@@ -1210,20 +1250,34 @@ mod tests {
 
     #[test]
     fn postcard_routing_table_roundtrips() {
-        let mut table = RoutingTable { platform: "VW37X".into(), ..RoutingTable::default() };
-        let uds = CanAddresses { tx: 0x7E0, rx: 0x7E8, ..Default::default() };
+        let mut table = RoutingTable {
+            platform: "VW37X".into(),
+            ..RoutingTable::default()
+        };
+        let uds = CanAddresses {
+            tx: 0x7E0,
+            rx: 0x7E8,
+            ..Default::default()
+        };
         let kwp = CanAddresses {
             tx: 0x200,
             rx: 0x201,
             protocol: Protocol::Kwp2000Tp20,
-            tp20: Some(Tp20Addressing { dest: 0x01, setup_id: 0x200, ecu_tx_id: 0x300 }),
+            tp20: Some(Tp20Addressing {
+                dest: 0x01,
+                setup_id: 0x200,
+                ecu_tx_id: 0x300,
+            }),
             doip: None,
             func_tx: None,
         };
         let doip = CanAddresses {
             tx: 0x17FC0076,
             rx: 0x17FE0076,
-            doip: Some(DoIpAddressing { ecu_address: 0x3076, tester_address: 0x0E80 }),
+            doip: Some(DoIpAddressing {
+                ecu_address: 0x3076,
+                tester_address: 0x0E80,
+            }),
             ..Default::default()
         };
         table.addresses.insert("BV_X".into(), uds);
@@ -1249,7 +1303,10 @@ mod tests {
         let addr = CanAddresses {
             tx: 0x17FC0076,
             rx: 0x17FE0076,
-            doip: Some(DoIpAddressing { ecu_address: 0x3076, tester_address: 0x0E80 }),
+            doip: Some(DoIpAddressing {
+                ecu_address: 0x3076,
+                tester_address: 0x0E80,
+            }),
             ..Default::default()
         };
         let json = serde_json::to_value(addr).unwrap();

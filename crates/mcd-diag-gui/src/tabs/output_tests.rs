@@ -56,7 +56,12 @@ pub fn view(state: &State) -> Element<'_, Message> {
                 read: None,
             })
             .collect();
-        list_pane(entries, &filter_lc, false, "(no output tests extracted for this variant)")
+        list_pane(
+            entries,
+            &filter_lc,
+            false,
+            "(no output tests extracted for this variant)",
+        )
     };
     let build_detail = move || match state.selected_test {
         Some(did) => output_test_detail_view(state, did),
@@ -65,7 +70,11 @@ pub fn view(state: &State) -> Element<'_, Message> {
 
     list_detail_tab(
         &state.split,
-        filter_bar("name or DID hex", &state.ot_filter, Message::OtFilterChanged),
+        filter_bar(
+            "name or DID hex",
+            &state.ot_filter,
+            Message::OtFilterChanged,
+        ),
         build_list,
         build_detail,
     )
@@ -86,8 +95,9 @@ fn output_test_detail_view(state: &State, did: u32) -> Element<'_, Message> {
 
     // One input widget per editable IO-control-data parameter.
     if let Some(cd) = test.control_data.as_ref() {
-        for w in value_input_rows(cd, &state.ot_inputs, |idx, value| {
-            Message::OtInputChanged { param_index: idx, value }
+        for w in value_input_rows(cd, &state.ot_inputs, |idx, value| Message::OtInputChanged {
+            param_index: idx,
+            value,
         }) {
             col = col.push(w);
         }
@@ -103,7 +113,10 @@ fn output_test_detail_view(state: &State, did: u32) -> Element<'_, Message> {
             Ok(None) => (true, format!("request: 2F {did_hi:02X} {did_lo:02X} 03")),
             Ok(Some(bytes)) => (
                 true,
-                format!("request: 2F {did_hi:02X} {did_lo:02X} 03 {}", hex_bytes(&bytes)),
+                format!(
+                    "request: 2F {did_hi:02X} {did_lo:02X} 03 {}",
+                    hex_bytes(&bytes)
+                ),
             ),
             Err(e) => (false, format!("needs user input: {e}")),
         },
@@ -119,8 +132,8 @@ fn output_test_detail_view(state: &State, did: u32) -> Element<'_, Message> {
     let can_run = eligible && connected && !busy;
     let can_stop = connected && !busy;
 
-    let run_btn = button(text("Run").size(13))
-        .on_press_maybe(can_run.then_some(Message::RunOutputTest(did)));
+    let run_btn =
+        button(text("Run").size(13)).on_press_maybe(can_run.then_some(Message::RunOutputTest(did)));
     let stop_btn = button(text("Stop (return to ECU)").size(13))
         .on_press_maybe(can_stop.then_some(Message::StopOutputTest(did)));
     col = col.push(row![run_btn, stop_btn].spacing(6));
@@ -129,10 +142,18 @@ fn output_test_detail_view(state: &State, did: u32) -> Element<'_, Message> {
     if let Some(raw) = state.ot_response_raw.as_ref() {
         col = col.push(rule::horizontal(1));
         col = col.push(
-            text(format!("ECU response ({} bytes): {}", raw.len(), hex_bytes(raw))).size(12),
+            text(format!(
+                "ECU response ({} bytes): {}",
+                raw.len(),
+                hex_bytes(raw)
+            ))
+            .size(12),
         );
     }
-    scrollable(col).width(Length::Fill).height(Length::Fill).into()
+    scrollable(col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 // ─── Ops ────────────────────────────────────────────────────────────────────
@@ -171,7 +192,9 @@ pub fn run_output_test(state: &mut State, did: u32) -> Task<Message> {
     };
     let Some(handle) = state.session_handle.clone() else {
         state.ot_run_state = OutputTestRunState::Error("not connected".into());
-        state.log(format!("Run output test 0x{did:04X} blocked: not connected"));
+        state.log(format!(
+            "Run output test 0x{did:04X} blocked: not connected"
+        ));
         return Task::none();
     };
     // Re-apply the SecurityAccess login (if any) in the test's session.
@@ -204,7 +227,9 @@ pub fn run_output_test(state: &mut State, did: u32) -> Task<Message> {
 pub fn stop_output_test(state: &mut State, did: u32) -> Task<Message> {
     let Some(handle) = state.session_handle.clone() else {
         state.ot_run_state = OutputTestRunState::Error("not connected".into());
-        state.log(format!("Stop output test 0x{did:04X} blocked: not connected"));
+        state.log(format!(
+            "Stop output test 0x{did:04X} blocked: not connected"
+        ));
         return Task::none();
     };
     state.ot_run_state = OutputTestRunState::Stopping;
@@ -225,7 +250,11 @@ pub fn handle_output_test_run(state: &mut State, result: Result<Vec<u8>, String>
             state.ot_run_state = OutputTestRunState::Running;
             state.log(format!(
                 "Output test running — ECU echo: {}",
-                if echo.is_empty() { "(none)".into() } else { hex_bytes(&echo) },
+                if echo.is_empty() {
+                    "(none)".into()
+                } else {
+                    hex_bytes(&echo)
+                },
             ));
             state.ot_response_raw = Some(echo);
         }
@@ -237,7 +266,10 @@ pub fn handle_output_test_run(state: &mut State, result: Result<Vec<u8>, String>
     Task::none()
 }
 
-pub fn handle_output_test_stop(state: &mut State, result: Result<Vec<u8>, String>) -> Task<Message> {
+pub fn handle_output_test_stop(
+    state: &mut State,
+    result: Result<Vec<u8>, String>,
+) -> Task<Message> {
     match result {
         Ok(echo) => {
             state.ot_run_state = OutputTestRunState::Stopped;

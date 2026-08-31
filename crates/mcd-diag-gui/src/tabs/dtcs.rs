@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use iced::widget::{button, column, container, pick_list, row, rule, scrollable, space, text, Column};
+use iced::widget::{
+    button, column, container, pick_list, row, rule, scrollable, space, text, Column,
+};
 use iced::{Alignment, Element, Length, Padding};
 
 use mcd_db::codec::decode_structure_into;
@@ -24,10 +26,13 @@ pub fn view(state: &State) -> Element<'_, Message> {
         matches!(state.status, Status::Connected | Status::Idle).then_some(Message::ReadDtcs),
     );
     let clear_controls = clear_controls(state);
-    let filter_pick: Element<'_, Message> =
-        pick_list(DtcFilter::ALL, Some(state.dtc_filter), Message::DtcFilterChanged)
-            .width(Length::Fixed(160.0))
-            .into();
+    let filter_pick: Element<'_, Message> = pick_list(
+        DtcFilter::ALL,
+        Some(state.dtc_filter),
+        Message::DtcFilterChanged,
+    )
+    .width(Length::Fixed(160.0))
+    .into();
 
     let mut col = Column::new().spacing(2);
     let mut count_label = String::new();
@@ -49,9 +54,8 @@ pub fn view(state: &State) -> Element<'_, Message> {
                     .raw_description
                     .as_deref()
                     .unwrap_or("(no description in DB)");
-                let ff_btn = button(text("Read snapshot").size(11)).on_press_maybe(
-                    (!busy).then_some(Message::FetchFreezeFrame(d.trouble_code)),
-                );
+                let ff_btn = button(text("Read snapshot").size(11))
+                    .on_press_maybe((!busy).then_some(Message::FetchFreezeFrame(d.trouble_code)));
                 col = col.push(
                     row![
                         dtc_severity_chip(d.level as u8),
@@ -82,9 +86,14 @@ pub fn view(state: &State) -> Element<'_, Message> {
     let controls = row![read_btn, filter_pick, text(count_label).size(12)]
         .spacing(8)
         .align_y(Alignment::Center);
-    column![controls, clear_controls, scrollable(col).height(Length::Fixed(420.0))]
-        .spacing(6)
-        .into()
+    column![
+        controls,
+        clear_controls,
+        scrollable(col).height(Length::Fill)
+    ]
+    .spacing(6)
+    .height(Length::Fill)
+    .into()
 }
 
 /// The clear buttons this ECU offers, from its service catalog. A functional
@@ -135,9 +144,8 @@ fn clear_controls(state: &State) -> Element<'_, Message> {
         } else {
             Message::ClearDtcs(idx)
         };
-        buttons = buttons.push(
-            button(text(label).size(13)).on_press_maybe(ready.then_some(message)),
-        );
+        buttons =
+            buttons.push(button(text(label).size(13)).on_press_maybe(ready.then_some(message)));
     }
     buttons.into()
 }
@@ -146,11 +154,23 @@ fn clear_controls(state: &State) -> Element<'_, Message> {
 /// match the standard; the "Active" filter is `failed | confirmed`.
 fn dtc_status_label(status: u8) -> String {
     let mut parts: Vec<&str> = Vec::new();
-    if status & 0x01 != 0 { parts.push("failed"); }
-    if status & 0x04 != 0 { parts.push("pending"); }
-    if status & 0x08 != 0 { parts.push("confirmed"); }
-    if status & 0x80 != 0 { parts.push("MIL"); }
-    if parts.is_empty() { "—".into() } else { parts.join(", ") }
+    if status & 0x01 != 0 {
+        parts.push("failed");
+    }
+    if status & 0x04 != 0 {
+        parts.push("pending");
+    }
+    if status & 0x08 != 0 {
+        parts.push("confirmed");
+    }
+    if status & 0x80 != 0 {
+        parts.push("MIL");
+    }
+    if parts.is_empty() {
+        "—".into()
+    } else {
+        parts.join(", ")
+    }
 }
 
 /// A small coloured severity chip for a DTC row: `danger` red for a stored /
@@ -191,7 +211,11 @@ fn freeze_frame_block(snapshot: &FreezeFrameSnapshot) -> Element<'_, Message> {
     }
     for record in &snapshot.records {
         col = col.push(
-            text(format!("  [record 0x{:02X}] {}", record.record_id, record.name)).size(12),
+            text(format!(
+                "  [record 0x{:02X}] {}",
+                record.record_id, record.name
+            ))
+            .size(12),
         );
         if record.rows.is_empty() {
             col = col.push(text("    (no decoded rows — schema mismatch?)").size(11));
@@ -277,7 +301,10 @@ fn clear_dtcs_functional(
         let result = crate::transport::clear_dtcs_functional(interface, func_tx, rx, clear.request)
             .await
             .map(|()| summary);
-        Message::ClearDtcsResult { result, reconnect: true }
+        Message::ClearDtcsResult {
+            result,
+            reconnect: true,
+        }
     })
 }
 
@@ -307,7 +334,10 @@ pub fn handle_dtc_clear(
     read_dtcs(state)
 }
 
-pub fn handle_dtc_read(state: &mut State, result: Result<Vec<RawDtcEntry>, String>) -> Task<Message> {
+pub fn handle_dtc_read(
+    state: &mut State,
+    result: Result<Vec<RawDtcEntry>, String>,
+) -> Task<Message> {
     state.status = Status::Connected;
     let raw = match result {
         Ok(raw) => raw,
@@ -351,7 +381,10 @@ pub fn handle_dtc_read(state: &mut State, result: Result<Vec<RawDtcEntry>, Strin
     }
 
     let merged = annotate_dtcs(raw, &dtcs);
-    let matched = merged.iter().filter(|d| d.raw_description.is_some()).count();
+    let matched = merged
+        .iter()
+        .filter(|d| d.raw_description.is_some())
+        .count();
     state.log(format!(
         "{}/{} DTCs matched a database description",
         matched,
@@ -361,10 +394,7 @@ pub fn handle_dtc_read(state: &mut State, result: Result<Vec<RawDtcEntry>, Strin
     Task::none()
 }
 
-fn load_dtc_database(
-    bv: &BaseVariantIndex,
-    detected_ev: Option<&str>,
-) -> Result<Vec<Dtc>, String> {
+fn load_dtc_database(bv: &BaseVariantIndex, detected_ev: Option<&str>) -> Result<Vec<Dtc>, String> {
     let ev = detected_ev.ok_or("ECU variant not detected")?;
     match bv.load_ev_dtcs(ev) {
         Some(Ok(dtcs)) => Ok(dtcs),

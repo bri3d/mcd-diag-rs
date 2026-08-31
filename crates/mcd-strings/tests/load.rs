@@ -28,16 +28,24 @@ fn load_all_platforms() {
         if !dir.is_dir() {
             continue;
         }
-        let storage = StringStorage::load(&dir)
-            .unwrap_or_else(|e| panic!("loading {}: {e}", dir.display()));
+        let storage =
+            StringStorage::load(&dir).unwrap_or_else(|e| panic!("loading {}: {e}", dir.display()));
         eprintln!(
             "{}: {} ASCII strings, {} Unicode strings",
             dir.file_name().unwrap().to_string_lossy(),
             storage.ascii_len(),
             storage.unicode_len(),
         );
-        assert!(storage.ascii_len() > 0, "{}: empty ASCII pool", dir.display());
-        assert!(storage.unicode_len() > 0, "{}: empty Unicode pool", dir.display());
+        assert!(
+            storage.ascii_len() > 0,
+            "{}: empty ASCII pool",
+            dir.display()
+        );
+        assert!(
+            storage.unicode_len() > 0,
+            "{}: empty Unicode pool",
+            dir.display()
+        );
         platforms += 1;
     }
     assert_eq!(platforms, 4, "expected 4 platform directories");

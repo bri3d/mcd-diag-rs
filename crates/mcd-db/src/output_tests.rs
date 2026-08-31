@@ -40,7 +40,10 @@ pub use crate::model::{OutputTest, OutputTestsFile};
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
     #[error("I/O error reading {path}: {source}")]
-    Io { path: String, source: std::io::Error },
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("parse error in {path}: {source}")]
     Parse { path: String, source: DecodeError },
 }
@@ -74,7 +77,10 @@ pub fn load_output_tests_dir(dir: &Path) -> Result<BTreeMap<String, OutputTestsF
     let mut out = BTreeMap::new();
     for entry in entries.flatten() {
         let p = entry.path();
-        if !matches!(p.extension().and_then(|s| s.to_str()), Some("json") | Some(POSTCARD_EXT)) {
+        if !matches!(
+            p.extension().and_then(|s| s.to_str()),
+            Some("json") | Some(POSTCARD_EXT)
+        ) {
             continue;
         }
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");

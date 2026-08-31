@@ -62,9 +62,13 @@ pub struct KeyFile {
 impl KeyFile {
     /// Read and parse `key_path` in full.
     pub fn open(key_path: &Path) -> Result<KeyFile> {
-        let bytes = std::fs::read(key_path)
-            .map_err(|e| PblError::Io { path: key_path.to_path_buf(), source: e })?;
-        Ok(KeyFile { records: Parser::new(key_path, &bytes)?.read_all()? })
+        let bytes = std::fs::read(key_path).map_err(|e| PblError::Io {
+            path: key_path.to_path_buf(),
+            source: e,
+        })?;
+        Ok(KeyFile {
+            records: Parser::new(key_path, &bytes)?.read_all()?,
+        })
     }
 
     pub fn get(&self, hash: u32) -> Option<Locator> {
@@ -114,21 +118,34 @@ impl<'a> Parser<'a> {
         if bytes.is_empty() || !bytes.len().is_multiple_of(BLOCK_SIZE) {
             return Err(PblError::BadKeyFile {
                 path: path.to_path_buf(),
-                reason: format!("size {} is not a non-zero multiple of {BLOCK_SIZE}", bytes.len()),
+                reason: format!(
+                    "size {} is not a non-zero multiple of {BLOCK_SIZE}",
+                    bytes.len()
+                ),
             });
         }
-        Ok(Parser { path, bytes, block_count: bytes.len() / BLOCK_SIZE })
+        Ok(Parser {
+            path,
+            bytes,
+            block_count: bytes.len() / BLOCK_SIZE,
+        })
     }
 
     fn bad(&self, reason: impl Into<String>) -> PblError {
-        PblError::BadKeyFile { path: self.path.to_path_buf(), reason: reason.into() }
+        PblError::BadKeyFile {
+            path: self.path.to_path_buf(),
+            reason: reason.into(),
+        }
     }
 
     /// Parse the header of block `n`.
     fn block(&self, n: u32) -> Result<Block<'a>> {
         let n = n as usize;
         if n >= self.block_count {
-            return Err(self.bad(format!("block {n} out of range ({} blocks)", self.block_count)));
+            return Err(self.bad(format!(
+                "block {n} out of range ({} blocks)",
+                self.block_count
+            )));
         }
         let data = &self.bytes[n * BLOCK_SIZE..(n + 1) * BLOCK_SIZE];
         let nentries = u16::from_be_bytes([data[9], data[10]]) as usize;
@@ -265,7 +282,12 @@ impl<'a> Parser<'a> {
         } else if b0 & 0x40 == 0 {
             (2, (u32::from(b0 & 0x3f) << 8) | u32::from(*buf.get(1)?))
         } else if b0 & 0x20 == 0 {
-            (3, (u32::from(b0 & 0x1f) << 16) | (u32::from(*buf.get(1)?) << 8) | u32::from(*buf.get(2)?))
+            (
+                3,
+                (u32::from(b0 & 0x1f) << 16)
+                    | (u32::from(*buf.get(1)?) << 8)
+                    | u32::from(*buf.get(2)?),
+            )
         } else if b0 & 0x10 == 0 {
             (
                 4,
@@ -275,7 +297,10 @@ impl<'a> Parser<'a> {
                     | u32::from(*buf.get(3)?),
             )
         } else {
-            (5, u32::from_be_bytes([*buf.get(1)?, *buf.get(2)?, *buf.get(3)?, *buf.get(4)?]))
+            (
+                5,
+                u32::from_be_bytes([*buf.get(1)?, *buf.get(2)?, *buf.get(3)?, *buf.get(4)?]),
+            )
         };
         Some((value, len))
     }
@@ -287,7 +312,11 @@ mod tests {
     use std::path::Path;
 
     fn p() -> Parser<'static> {
-        Parser { path: Path::new("x"), bytes: &[], block_count: 0 }
+        Parser {
+            path: Path::new("x"),
+            bytes: &[],
+            block_count: 0,
+        }
     }
 
     #[test]
@@ -303,7 +332,10 @@ mod tests {
         assert_eq!(p.varint(&[0xc1, 0x02, 0x03]), Some((0x010203, 3)));
         assert_eq!(p.varint(&[0xe1, 0x02, 0x03, 0x04]), Some((0x01020304, 4)));
         // 5-byte: full big-endian u32 follows.
-        assert_eq!(p.varint(&[0xf0, 0xde, 0xad, 0xbe, 0xef]), Some((0xdead_beef, 5)));
+        assert_eq!(
+            p.varint(&[0xf0, 0xde, 0xad, 0xbe, 0xef]),
+            Some((0xdead_beef, 5))
+        );
         // Truncated input.
         assert_eq!(p.varint(&[]), None);
         assert_eq!(p.varint(&[0x80]), None);

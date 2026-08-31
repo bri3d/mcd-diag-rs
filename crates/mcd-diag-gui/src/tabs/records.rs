@@ -101,7 +101,12 @@ fn record_detail_view(state: &State, kind: RecordKind, did: u32) -> Element<'_, 
 
     let mut col = Column::new().spacing(3);
     col = col.push(
-        text(format!("0x{:04X} — {}", def.did, def.display_name().unwrap_or(""))).size(16),
+        text(format!(
+            "0x{:04X} — {}",
+            def.did,
+            def.display_name().unwrap_or("")
+        ))
+        .size(16),
     );
     if let Some(desc) = def.description.as_deref().filter(|s| !s.is_empty()) {
         col = col.push(text(strip_html(desc)).size(12));
@@ -122,9 +127,15 @@ fn record_detail_view(state: &State, kind: RecordKind, did: u32) -> Element<'_, 
     if decode_raw.is_some() {
         col = col.push(rule::horizontal(1));
         col = col.push(text("Edit values:").size(13));
-        let rows = value_input_rows(&def.structure, state.record_inputs(kind), move |idx, value| {
-            Message::RecordInputChanged { kind, param_index: idx, value }
-        });
+        let rows = value_input_rows(
+            &def.structure,
+            state.record_inputs(kind),
+            move |idx, value| Message::RecordInputChanged {
+                kind,
+                param_index: idx,
+                value,
+            },
+        );
         if rows.is_empty() {
             col = col.push(text("(no editable parameters in this record)").size(12));
         }
@@ -135,7 +146,10 @@ fn record_detail_view(state: &State, kind: RecordKind, did: u32) -> Element<'_, 
         col = col.push(security_login_row(state));
         col = col.push(write_controls(state, kind, did));
     }
-    scrollable(col).width(Length::Fill).height(Length::Fill).into()
+    scrollable(col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 /// The "Write…" button, or — when a write for this exact record is staged —
@@ -149,7 +163,10 @@ fn write_controls(state: &State, kind: RecordKind, did: u32) -> Element<'static,
                 None => String::new(),
             };
             let summary = if c.fingerprint.is_empty() {
-                format!("Will {login_note}write 0x{did:04X} = {}", hex_bytes(&c.bytes))
+                format!(
+                    "Will {login_note}write 0x{did:04X} = {}",
+                    hex_bytes(&c.bytes)
+                )
             } else {
                 format!(
                     "Will {login_note}write {}, then 0x{did:04X} = {}",
@@ -276,7 +293,13 @@ pub fn prepare_write(state: &mut State, kind: RecordKind) -> Task<Message> {
         kind.label(),
         hex_bytes(&bytes),
     ));
-    state.write_confirm = Some(WriteConfirm { kind, did, bytes, fingerprint, login });
+    state.write_confirm = Some(WriteConfirm {
+        kind,
+        did,
+        bytes,
+        fingerprint,
+        login,
+    });
     Task::none()
 }
 
@@ -290,7 +313,13 @@ pub fn write_record(state: &mut State) -> Task<Message> {
         state.log("Write blocked: not connected");
         return Task::none();
     };
-    let WriteConfirm { kind, did, bytes, fingerprint, login } = confirm;
+    let WriteConfirm {
+        kind,
+        did,
+        bytes,
+        fingerprint,
+        login,
+    } = confirm;
     let login_note = match login {
         Some(code) => format!("security login (code {code}), "),
         None => String::new(),
@@ -311,7 +340,9 @@ pub fn write_record(state: &mut State) -> Task<Message> {
     }
     state.status = Status::WritingRecord;
     Task::future(async move {
-        let result = handle.write_record(login, fingerprint, did as u16, bytes).await;
+        let result = handle
+            .write_record(login, fingerprint, did as u16, bytes)
+            .await;
         Message::WriteRecordResult { kind, did, result }
     })
 }
@@ -324,7 +355,10 @@ pub fn handle_write_result(
 ) -> Task<Message> {
     match result {
         Ok(()) => {
-            state.log(format!("{} 0x{did:04X} written — re-reading to confirm", kind.label()));
+            state.log(format!(
+                "{} 0x{did:04X} written — re-reading to confirm",
+                kind.label()
+            ));
             // Re-read so the detail pane reflects what actually stuck.
             match kind {
                 RecordKind::Adapt => read_record(state, did, true),

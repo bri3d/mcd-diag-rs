@@ -18,7 +18,13 @@ fn dump(label: &str, bytes: &[u8]) {
         let hex: String = chunk.iter().map(|b| format!("{b:02x} ")).collect();
         let asc: String = chunk
             .iter()
-            .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' })
+            .map(|&b| {
+                if (0x20..0x7f).contains(&b) {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
             .collect();
         eprintln!("  {:04x}  {hex:<48} {asc}", i * 16);
     }

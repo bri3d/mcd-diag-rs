@@ -5,6 +5,7 @@
 pub mod basic_settings;
 pub mod dids;
 pub mod dtcs;
+pub mod flash;
 pub mod identification;
 pub mod installation;
 pub mod output_tests;

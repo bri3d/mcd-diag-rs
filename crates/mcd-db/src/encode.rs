@@ -53,15 +53,20 @@ pub fn encode_option_record(
     // below.
     for p in &structure.parameters {
         match param_kind(p).as_deref() {
-            Some("CODED-CONST")
-            | Some("RESERVED")
-            | Some("VALUE")
-            | Some("PHYS-CONST")
+            Some("CODED-CONST") | Some("RESERVED") | Some("VALUE") | Some("PHYS-CONST")
             | Some("LENGTH-KEY") => {}
-            Some(other) => return Err(format!("parameter '{}' has unsupported type {other}",
-                p.display_name().unwrap_or("?"))),
-            None => return Err(format!("parameter '{}' has no parameter_type",
-                p.display_name().unwrap_or("?"))),
+            Some(other) => {
+                return Err(format!(
+                    "parameter '{}' has unsupported type {other}",
+                    p.display_name().unwrap_or("?")
+                ))
+            }
+            None => {
+                return Err(format!(
+                    "parameter '{}' has no parameter_type",
+                    p.display_name().unwrap_or("?")
+                ))
+            }
         }
     }
     // Compute required buffer size — explicit byte_size if available, else
@@ -93,20 +98,32 @@ pub fn encode_option_record(
             // lengths are known.
             Some("LENGTH-KEY") => {}
             Some("CODED-CONST") => {
-                let value = p
-                    .const_scalar()
-                    .ok_or_else(|| format!("CODED-CONST '{}' has no constant value",
-                        p.display_name().unwrap_or("?")))?;
-                let raw = json_value_as_u64(value)
-                    .ok_or_else(|| format!("CODED-CONST '{}' constant is not numeric",
-                        p.display_name().unwrap_or("?")))?;
+                let value = p.const_scalar().ok_or_else(|| {
+                    format!(
+                        "CODED-CONST '{}' has no constant value",
+                        p.display_name().unwrap_or("?")
+                    )
+                })?;
+                let raw = json_value_as_u64(value).ok_or_else(|| {
+                    format!(
+                        "CODED-CONST '{}' constant is not numeric",
+                        p.display_name().unwrap_or("?")
+                    )
+                })?;
                 write_param(&mut buf, p, raw)?;
             }
             // `PHYS-CONST` carries a fixed default but is user-editable in
             // Output Tests — encode identically to `VALUE`.
             Some("VALUE") | Some("PHYS-CONST") => {
                 if is_param_length_info(p) {
-                    encode_dynamic_value(&mut buf, p, idx, inputs, &mut dynamic_cursor, &mut dynamic_lengths)?;
+                    encode_dynamic_value(
+                        &mut buf,
+                        p,
+                        idx,
+                        inputs,
+                        &mut dynamic_cursor,
+                        &mut dynamic_lengths,
+                    )?;
                 } else {
                     encode_value_param(&mut buf, p, idx, inputs)?;
                 }
@@ -215,13 +232,19 @@ pub fn value_input_for(p: &Parameter) -> Option<ValueInput> {
         return Some(ValueInput::Hex);
     }
     if leaf.compu_category == "TEXTTABLE" {
-        let options: Vec<String> =
-            texttable_options(leaf).into_iter().map(|(label, _)| label).collect();
+        let options: Vec<String> = texttable_options(leaf)
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect();
         if !options.is_empty() {
             return Some(ValueInput::Choice(options));
         }
     }
-    let unit = leaf.units.as_ref().and_then(|u| u.label()).map(str::to_string);
+    let unit = leaf
+        .units
+        .as_ref()
+        .and_then(|u| u.label())
+        .map(str::to_string);
     Some(ValueInput::Number { unit })
 }
 
@@ -407,7 +430,10 @@ fn json_value_as_u64(v: &serde_json::Value) -> Option<u64> {
     }
     if let Some(s) = v.as_str() {
         let s: &str = s.trim();
-        let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
+        let hex = s
+            .strip_prefix("0x")
+            .or_else(|| s.strip_prefix("0X"))
+            .unwrap_or(s);
         return u64::from_str_radix(hex, 16).ok();
     }
     None
@@ -426,7 +452,11 @@ fn write_param(buf: &mut [u8], p: &Parameter, value: u64) -> Result<(), String> 
     if byte_pos + nbytes > buf.len() {
         return Err(format!("CODED-CONST overruns buffer @ byte {byte_pos}"));
     }
-    let mask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+    let mask = if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
     let v = (value & mask) << p.bit_position as usize;
     let be = leaf.is_big_endian();
     let region = &mut buf[byte_pos..byte_pos + nbytes];
@@ -552,9 +582,16 @@ fn read_param(buf: &[u8], p: &Parameter) -> Option<u64> {
     let raw = if leaf.is_big_endian() {
         region.iter().fold(0u64, |acc, &b| (acc << 8) | b as u64)
     } else {
-        region.iter().rev().fold(0u64, |acc, &b| (acc << 8) | b as u64)
+        region
+            .iter()
+            .rev()
+            .fold(0u64, |acc, &b| (acc << 8) | b as u64)
     };
-    let mask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+    let mask = if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
     Some((raw >> p.bit_position) & mask)
 }
 
@@ -968,7 +1005,10 @@ mod tests {
             }]
         });
         let s: Structure = serde_json::from_value(json).unwrap();
-        assert_eq!(encode_option_record(&s, &BTreeMap::new()).unwrap(), Some(Vec::new()));
+        assert_eq!(
+            encode_option_record(&s, &BTreeMap::new()).unwrap(),
+            Some(Vec::new())
+        );
         let inputs = BTreeMap::from([(0usize, "DE AD".to_string())]);
         assert_eq!(
             encode_option_record(&s, &inputs).unwrap(),
@@ -1099,8 +1139,8 @@ mod tests {
         //   bytes 6..10 — checksum
         let s = verify_partial_software_checksum_structure();
         let inputs = BTreeMap::from([
-            (2usize, "12 34 56 78".to_string()),     // Memory Address
-            (3usize, "DE AD BE EF".to_string()),     // Checksum/Signature
+            (2usize, "12 34 56 78".to_string()), // Memory Address
+            (3usize, "DE AD BE EF".to_string()), // Checksum/Signature
         ]);
         let encoded = encode_option_record(&s, &inputs).unwrap().unwrap();
         assert_eq!(
@@ -1114,8 +1154,14 @@ mod tests {
         // The two LENGTH-KEY parameters must NOT prompt the user; only the
         // two VALUE parameters do.
         let s = verify_partial_software_checksum_structure();
-        assert!(value_input_for(&s.parameters[0]).is_none(), "LENGTH-KEY 1 should not be editable");
-        assert!(value_input_for(&s.parameters[1]).is_none(), "LENGTH-KEY 2 should not be editable");
+        assert!(
+            value_input_for(&s.parameters[0]).is_none(),
+            "LENGTH-KEY 1 should not be editable"
+        );
+        assert!(
+            value_input_for(&s.parameters[1]).is_none(),
+            "LENGTH-KEY 2 should not be editable"
+        );
         assert!(matches!(
             value_input_for(&s.parameters[2]),
             Some(ValueInput::Hex),
@@ -1131,10 +1177,7 @@ mod tests {
         // Both VALUE inputs blank → the structure encodes as only the 2-byte
         // LENGTH-KEY prefix, both fields zero.
         let s = verify_partial_software_checksum_structure();
-        let inputs = BTreeMap::from([
-            (2usize, "".to_string()),
-            (3usize, "".to_string()),
-        ]);
+        let inputs = BTreeMap::from([(2usize, "".to_string()), (3usize, "".to_string())]);
         let encoded = encode_option_record(&s, &inputs).unwrap().unwrap();
         assert_eq!(encoded, vec![0x00, 0x00]);
     }

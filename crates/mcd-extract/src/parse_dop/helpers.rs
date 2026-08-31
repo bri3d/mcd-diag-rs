@@ -31,11 +31,15 @@ pub(super) fn has(v: &Value, key: &str) -> bool {
 }
 
 pub(super) fn req_str<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
-    req(v, key)?.as_str().ok_or_else(|| perr(format!("field '{key}' is not a string")))
+    req(v, key)?
+        .as_str()
+        .ok_or_else(|| perr(format!("field '{key}' is not a string")))
 }
 
 pub(super) fn req_int(v: &Value, key: &str) -> Result<i64> {
-    req(v, key)?.as_int().ok_or_else(|| perr(format!("field '{key}' is not an integer")))
+    req(v, key)?
+        .as_int()
+        .ok_or_else(|| perr(format!("field '{key}' is not an integer")))
 }
 
 // ─── Value → JSON ───────────────────────────────────────────────────────────

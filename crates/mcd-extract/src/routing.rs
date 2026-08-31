@@ -39,9 +39,12 @@ pub fn extract_routing(
 
     // DoIP is an alternative transport for the same UDS base variant, so it is
     // read alongside the CAN ids rather than instead of them.
-    let doip = doip_tester.zip(find_param(&layer, "short_name", "CP_DoIPLogicalEcuAddress")).map(
-        |(tester_address, ecu)| DoIpAddressing { ecu_address: ecu as u16, tester_address },
-    );
+    let doip = doip_tester
+        .zip(find_param(&layer, "short_name", "CP_DoIPLogicalEcuAddress"))
+        .map(|(tester_address, ecu)| DoIpAddressing {
+            ecu_address: ecu as u16,
+            tester_address,
+        });
 
     // Target for functionally addressed services (OBD mode 04 and friends).
     let func_tx = find_param_inherited(project, &layer, "short_name", "CP_CanFuncReqId", 4);
@@ -67,7 +70,11 @@ pub fn extract_routing(
                 tx: setup_id,
                 rx: setup_id + u32::from(dest),
                 protocol: Protocol::Kwp2000Tp20,
-                tp20: Some(Tp20Addressing { dest, setup_id, ecu_tx_id }),
+                tp20: Some(Tp20Addressing {
+                    dest,
+                    setup_id,
+                    ecu_tx_id,
+                }),
                 doip,
                 func_tx,
             }
@@ -75,7 +82,6 @@ pub fn extract_routing(
     };
     Ok(RoutingEntry { bv_name, addresses })
 }
-
 
 /// Resolve a comparam through the layer's parent stack; `CP_CanFuncReqId`
 /// lives on the protocol layer, not the base variant.
@@ -93,15 +99,20 @@ fn find_param_inherited(
         return None;
     }
     let parents = field(layer, "parent_layers_vector").and_then(Value::as_list)?;
-    parents.iter().filter_map(Value::as_str).find_map(|parent_id| {
-        let parent = project.load_object_by_id(parent_id, LAYER_DATA).ok()?;
-        find_param_inherited(project, &parent, key, name, depth - 1)
-    })
+    parents
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|parent_id| {
+            let parent = project.load_object_by_id(parent_id, LAYER_DATA).ok()?;
+            find_param_inherited(project, &parent, key, name, depth - 1)
+        })
 }
 /// The platform's DoIP tester address (`CP_DoIPLogicalTesterAddress`), read
 /// once from the `PR_UDSOnIP` protocol pool. `None` on a CAN-only platform.
 pub fn extract_doip_tester(project: &Project) -> Option<u16> {
-    let layer = project.load_object_by_id("0.0.0@PR_UDSOnIP.pr", LAYER_DATA).ok()?;
+    let layer = project
+        .load_object_by_id("0.0.0@PR_UDSOnIP.pr", LAYER_DATA)
+        .ok()?;
     find_param(&layer, "short_name", "CP_DoIPLogicalTesterAddress").map(|v| v as u16)
 }
 
@@ -121,7 +132,8 @@ fn find_param(value: &Value, key: &str, name: &str) -> Option<u32> {
                     return Some(v as u32);
                 }
             }
-            obj.iter().find_map(|(_, child)| find_param(child, key, name))
+            obj.iter()
+                .find_map(|(_, child)| find_param(child, key, name))
         }
         Value::List(list) => list.iter().find_map(|child| find_param(child, key, name)),
         _ => None,
@@ -158,7 +170,9 @@ pub fn extract_logical_links(
                 continue;
             };
             let str_field = |key: &str| {
-                field(&object, key).and_then(Value::as_str).map(str::to_string)
+                field(&object, key)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
             };
             let long_name_id = str_field("long_name_id");
             let link = LogicalLink {

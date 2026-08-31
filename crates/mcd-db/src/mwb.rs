@@ -41,7 +41,10 @@ impl Mwb {
 #[derive(Debug, thiserror::Error)]
 pub enum MwbError {
     #[error("I/O error reading {path}: {source}")]
-    Io { path: String, source: std::io::Error },
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("parse error in {path}: {source}")]
     Parse { path: String, source: DecodeError },
 }
@@ -68,5 +71,8 @@ pub fn parse_mwb(bytes: &[u8], label: &str) -> Result<Mwb, MwbError> {
     for d in dids {
         map.insert(d.did_u16(), d);
     }
-    Ok(Mwb { source_path: label.to_string(), dids: map })
+    Ok(Mwb {
+        source_path: label.to_string(),
+        dids: map,
+    })
 }

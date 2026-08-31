@@ -20,7 +20,10 @@ pub use crate::model::FreezeFrameRecord;
 #[derive(Debug, thiserror::Error)]
 pub enum FreezeFrameError {
     #[error("I/O error reading {path}: {source}")]
-    Io { path: String, source: std::io::Error },
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("parse error in {path}: {source}")]
     Parse { path: String, source: DecodeError },
 }
@@ -36,9 +39,9 @@ impl FreezeFrameCatalog {
     /// Find the schema whose `[lower, upper]` range covers `record_id`.
     /// Records with a non-numeric record-id bound never match.
     pub fn lookup(&self, record_id: u32) -> Option<&FreezeFrameRecord> {
-        self.records.iter().find(|r| {
-            matches!(r.id_range(), Some((lo, hi)) if record_id >= lo && record_id <= hi)
-        })
+        self.records
+            .iter()
+            .find(|r| matches!(r.id_range(), Some((lo, hi)) if record_id >= lo && record_id <= hi))
     }
 }
 

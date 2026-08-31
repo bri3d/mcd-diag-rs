@@ -14,7 +14,10 @@ use crate::model::DidDef;
 #[derive(Debug, thiserror::Error)]
 pub enum DidRecordError {
     #[error("I/O error reading {path}: {source}")]
-    Io { path: String, source: std::io::Error },
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("parse error in {path}: {source}")]
     Parse { path: String, source: DecodeError },
 }

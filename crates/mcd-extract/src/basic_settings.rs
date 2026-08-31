@@ -23,8 +23,10 @@ use crate::table_refs::{map_entry, table_key_to_struct, texttable_name_codes};
 use crate::traverse::{field, SectionFile, VariantJob};
 
 /// Request-table names (the common one and the A/C-ECU variant).
-const REQUEST_TABLES: &[&str] =
-    &["TAB_RoutiContrBasicSetti", "TAB_RoutiContrOptioRecorStartRoutiBasicSetti"];
+const REQUEST_TABLES: &[&str] = &[
+    "TAB_RoutiContrBasicSetti",
+    "TAB_RoutiContrOptioRecorStartRoutiBasicSetti",
+];
 const RESULT_TABLES: &[&str] = &["TAB_RoutiStatuRecorRequeRoutiResulBasicSetti"];
 
 /// Extract the Basic Settings routines of one variant — `None` when the
@@ -46,7 +48,8 @@ pub fn extract_variant(
     }
 
     let layers = job.layers(protocol);
-    let (request_structs, request_table_name) = table_key_to_struct(project, layer, REQUEST_TABLES)?;
+    let (request_structs, request_table_name) =
+        table_key_to_struct(project, layer, REQUEST_TABLES)?;
     let (result_structs, result_table_name) = table_key_to_struct(project, layer, RESULT_TABLES)?;
     // The file-level long name is the umbrella request table's own long name
     // (e.g. "Routine Control Option Records: Start Routine / Basic Setting"),
@@ -95,7 +98,10 @@ fn structure_from_ref(project: &Project, layers: &[Value], reference: &Value) ->
 }
 
 fn structure_long_name(structure: &J) -> Option<String> {
-    structure.get("long_name").and_then(J::as_str).map(str::to_string)
+    structure
+        .get("long_name")
+        .and_then(J::as_str)
+        .map(str::to_string)
 }
 
 /// Extract the fixed option-record prefix from the `Req_RoutiContrStartBasic
@@ -104,7 +110,8 @@ fn structure_long_name(structure: &J) -> Option<String> {
 /// Returns the rebased prefix parameters and the byte shift the per-routine
 /// structure must move by.
 fn option_prefix(project: &Project, layers: &[Value], layer: &Value) -> Result<(Vec<J>, i64)> {
-    let Some(req_ref) = map_entry(layer, "request_refs_map", "Req_RoutiContrStartBasicSetti") else {
+    let Some(req_ref) = map_entry(layer, "request_refs_map", "Req_RoutiContrStartBasicSetti")
+    else {
         return Ok((Vec::new(), 0));
     };
     let request = project.load_object_by_reference(req_ref)?;
@@ -112,9 +119,17 @@ fn option_prefix(project: &Project, layers: &[Value], layer: &Value) -> Result<(
         Some(p) => p,
         None => return Ok((Vec::new(), 0)),
     };
-    let kind = |p: &Value| field(p, "mcd_parameter_type").and_then(Value::as_str).map(str::to_string);
-    let key_idx = params.iter().position(|p| kind(p).as_deref() == Some("eTABLE_KEY"));
-    let struct_idx = params.iter().position(|p| kind(p).as_deref() == Some("eTABLE_STRUCT"));
+    let kind = |p: &Value| {
+        field(p, "mcd_parameter_type")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let key_idx = params
+        .iter()
+        .position(|p| kind(p).as_deref() == Some("eTABLE_KEY"));
+    let struct_idx = params
+        .iter()
+        .position(|p| kind(p).as_deref() == Some("eTABLE_STRUCT"));
     let (Some(key_idx), Some(struct_idx)) = (key_idx, struct_idx) else {
         return Ok((Vec::new(), 0));
     };
@@ -123,7 +138,11 @@ fn option_prefix(project: &Project, layers: &[Value], layer: &Value) -> Result<(
     }
 
     let prefix_params = &params[key_idx + 1..struct_idx];
-    let byte_pos = |p: &Value| field(p, "byte_position").and_then(Value::as_int).unwrap_or(0);
+    let byte_pos = |p: &Value| {
+        field(p, "byte_position")
+            .and_then(Value::as_int)
+            .unwrap_or(0)
+    };
     let option_start = prefix_params.iter().map(byte_pos).min().unwrap_or(0);
     let struct_bp = byte_pos(&params[struct_idx]);
 
@@ -158,8 +177,11 @@ fn prepend_prefix(request: Option<J>, prefix: &[J], shift: i64) -> Option<J> {
     match request {
         Some(mut structure) => {
             let obj = structure.as_object_mut()?;
-            let mut params: Vec<J> =
-                obj.get("parameters").and_then(J::as_array).cloned().unwrap_or_default();
+            let mut params: Vec<J> = obj
+                .get("parameters")
+                .and_then(J::as_array)
+                .cloned()
+                .unwrap_or_default();
             shift_params(&mut params);
             let mut combined = prefix.to_vec();
             combined.extend(params);

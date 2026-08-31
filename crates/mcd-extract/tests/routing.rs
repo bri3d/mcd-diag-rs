@@ -109,7 +109,9 @@ fn routing_and_links_extract_from_every_platform() {
             .values()
             .any(|l| l.long_name_id.as_deref() == Some("SFT00019"))
         {
-            problems.push(format!("{plat}: no logical link for the gateway (SFT00019)"));
+            problems.push(format!(
+                "{plat}: no logical link for the gateway (SFT00019)"
+            ));
         }
     }
 
@@ -139,7 +141,9 @@ fn bv_pools(dir: &Path) -> Vec<PathBuf> {
         .map(|rd| {
             rd.filter_map(|e| e.ok().map(|e| e.path()))
                 .filter(|p| {
-                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".bv.db"))
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with(".bv.db"))
                 })
                 .collect()
         })

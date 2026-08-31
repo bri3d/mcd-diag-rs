@@ -89,9 +89,16 @@ pub fn db_case_base(s: &mut DbStream) -> Result<Value> {
     o.set("description", s.unicode_string()?);
     let (s4, s5, s6) = (s.ascii_string()?, s.ascii_string()?, s.ascii_string()?);
     if s4.is_some() || s5.is_some() || s6.is_some() {
-        return Err(ObjError::assert("DB_CASE_BASE", format!("not None: {s4:?} {s5:?} {s6:?}")));
+        return Err(ObjError::assert(
+            "DB_CASE_BASE",
+            format!("not None: {s4:?} {s5:?} {s6:?}"),
+        ));
     }
-    let dop_ref = if s.u8()? == 0 { Value::Null } else { common::load_reference(s, false, false)? };
+    let dop_ref = if s.u8()? == 0 {
+        Value::Null
+    } else {
+        common::load_reference(s, false, false)?
+    };
     o.set("structure_dop_ref", dop_ref);
     Ok(o.into())
 }
@@ -195,10 +202,19 @@ pub fn db_compu_scale(s: &mut DbStream) -> Result<Value> {
 
 pub fn mcd_db_code_information(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
-    for key in ["code_file", "encryption", "syntax", "revision", "entry_point"] {
+    for key in [
+        "code_file",
+        "encryption",
+        "syntax",
+        "revision",
+        "entry_point",
+    ] {
         o.set(key, s.unicode_string()?);
     }
-    o.set("library_refs", common::load_string_to_reference_map(s, false, false, true)?);
+    o.set(
+        "library_refs",
+        common::load_string_to_reference_map(s, false, false, true)?,
+    );
     Ok(o.into())
 }
 
@@ -207,7 +223,10 @@ pub fn mcd_db_code_information(s: &mut DbStream) -> Result<Value> {
 pub fn db_limit(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
     o.set("mcd_value", common::load_mcd_value(s)?);
-    o.set("limit_type", enums::mcd_limit_type(s.u8()? as u32 + 0x6D00)?);
+    o.set(
+        "limit_type",
+        enums::mcd_limit_type(s.u8()? as u32 + 0x6D00)?,
+    );
     Ok(o.into())
 }
 
@@ -375,7 +394,10 @@ pub fn db_dop_field(s: &mut DbStream) -> Result<Value> {
     if s.u8()? == 0 {
         o.set("structure_ref", common::load_reference(s, false, false)?);
     } else {
-        o.set("env_data_desc_ref", common::load_reference(s, false, false)?);
+        o.set(
+            "env_data_desc_ref",
+            common::load_reference(s, false, false)?,
+        );
     }
     Ok(o.into())
 }
@@ -397,8 +419,16 @@ pub fn db_dop_simple_base(s: &mut DbStream) -> Result<Value> {
         }
         o.set(key, list);
     }
-    for key in ["units_ref", "internal_constraint_ref", "physical_constraint_ref"] {
-        let v = if s.u8()? != 0 { common::load_reference(s, false, false)? } else { Value::Null };
+    for key in [
+        "units_ref",
+        "internal_constraint_ref",
+        "physical_constraint_ref",
+    ] {
+        let v = if s.u8()? != 0 {
+            common::load_reference(s, false, false)?
+        } else {
+            Value::Null
+        };
         o.set(key, v);
     }
     Ok(o.into())
@@ -417,7 +447,10 @@ pub fn db_dop_dtc(s: &mut DbStream) -> Result<Value> {
     o.set("diag_trouble_codes_ref_map", map);
     let ref_counter = s.numeric(2, false)?;
     if ref_counter != 0 {
-        return Err(ObjError::assert("DB_DOP_DTC", format!("ref counter is {ref_counter}")));
+        return Err(ObjError::assert(
+            "DB_DOP_DTC",
+            format!("ref counter is {ref_counter}"),
+        ));
     }
     o.set("compu_method", opt(s)?);
     o.set("diag_coded_type", opt(s)?);
@@ -454,7 +487,10 @@ pub fn mcd_db_parameter(s: &mut DbStream) -> Result<Value> {
         o.set("semantic", s.ascii_string()?);
     }
     o.set("sys_param", s.ascii_string()?);
-    o.set("mcd_parameter_type", enums::mcd_parameter_type(0x7000 + s.u8()? as u32)?);
+    o.set(
+        "mcd_parameter_type",
+        enums::mcd_parameter_type(0x7000 + s.u8()? as u32)?,
+    );
     o.set("layer_id", Value::Null);
     let layer_id = s.u8()?;
     if layer_id != 0xFF {
@@ -565,8 +601,14 @@ pub fn mcd_db_parameter_end_of_pdu_field(s: &mut DbStream) -> Result<Value> {
 pub fn mcd_db_parameter_dynamic_length_field(s: &mut DbStream) -> Result<Value> {
     let mut o = db_dop_field(s)?.into_obj();
     o.set("first_item_offset", s.numeric(4, false)?);
-    o.set("determine_number_of_items_dop_ref", common::load_reference(s, false, false)?);
-    o.set("determine_number_of_items_byte_position", s.numeric(4, false)?);
+    o.set(
+        "determine_number_of_items_dop_ref",
+        common::load_reference(s, false, false)?,
+    );
+    o.set(
+        "determine_number_of_items_byte_position",
+        s.numeric(4, false)?,
+    );
     o.set("determine_number_of_items_bit_position", s.u8()? as i64);
     Ok(o.into())
 }
@@ -588,7 +630,10 @@ pub fn mcd_db_parameter_env_data(s: &mut DbStream) -> Result<Value> {
 pub fn mcd_db_parameter_env_data_desc(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
     let path_available = s.u8()?;
-    o.set("is_parameter_short_name_path_available", path_available as i64);
+    o.set(
+        "is_parameter_short_name_path_available",
+        path_available as i64,
+    );
     if path_available != 0 {
         o.set("parameter_short_name_path", s.ascii_string()?);
     } else {
@@ -596,7 +641,10 @@ pub fn mcd_db_parameter_env_data_desc(s: &mut DbStream) -> Result<Value> {
     }
     o.set("env_data_desc", opt(s)?);
     if !present(o.get("env_data_desc").unwrap()) {
-        return Err(ObjError::assert("MCD_DB_PARAMETER_ENV_DATA_DESC", "db environment data not set"));
+        return Err(ObjError::assert(
+            "MCD_DB_PARAMETER_ENV_DATA_DESC",
+            "db environment data not set",
+        ));
     }
     o.set("byte_length", s.numeric(2, false)?);
     Ok(o.into())
@@ -608,11 +656,17 @@ pub fn mcd_db_table_parameter(s: &mut DbStream) -> Result<Value> {
     o.set("audience_state", opt(s)?);
     o.set("disabled_additional_audiences", Value::Null);
     if s.u8()? != 0 {
-        return Err(ObjError::assert("MCD_DB_TABLE_PARAMETER", "disabled_additional_audiences present"));
+        return Err(ObjError::assert(
+            "MCD_DB_TABLE_PARAMETER",
+            "disabled_additional_audiences present",
+        ));
     }
     o.set("enabled_additional_audiences", Value::Null);
     if s.u8()? != 0 {
-        return Err(ObjError::assert("MCD_DB_TABLE_PARAMETER", "enabled_additional_audiences present"));
+        return Err(ObjError::assert(
+            "MCD_DB_TABLE_PARAMETER",
+            "enabled_additional_audiences present",
+        ));
     }
     o.set("parameter", embed(s, mcd_db_parameter, "MCD_DB_PARAMETER")?);
     // Two trailing "named streams" (A = isApiExecutable, B = preconStateRefs);
@@ -625,12 +679,18 @@ pub fn mcd_db_table_parameter(s: &mut DbStream) -> Result<Value> {
     match s.remaining() {
         20 => {
             if s.read(17)? != A_AND_B {
-                return Err(ObjError::assert("MCD_DB_TABLE_PARAMETER", "unexpected named streams (A,B)"));
+                return Err(ObjError::assert(
+                    "MCD_DB_TABLE_PARAMETER",
+                    "unexpected named streams (A,B)",
+                ));
             }
         }
         11 => {
             if s.read(8)? != A_ONLY {
-                return Err(ObjError::assert("MCD_DB_TABLE_PARAMETER", "unexpected named stream (A)"));
+                return Err(ObjError::assert(
+                    "MCD_DB_TABLE_PARAMETER",
+                    "unexpected named stream (A)",
+                ));
             }
         }
         n => {
@@ -656,7 +716,10 @@ pub fn mcd_db_request(s: &mut DbStream) -> Result<Value> {
     o.set("long_name_id", s.ascii_string()?);
     let s3 = s.ascii_string()?;
     if s3.is_some() {
-        return Err(ObjError::assert("MCD_DB_REQUEST", format!("not None: {s3:?}")));
+        return Err(ObjError::assert(
+            "MCD_DB_REQUEST",
+            format!("not None: {s3:?}"),
+        ));
     }
     o.set("request_parameters", opt(s)?);
     if s.u8()? != 0 {
@@ -674,7 +737,10 @@ pub fn mcd_db_response(s: &mut DbStream) -> Result<Value> {
     o.set("long_name_id", s.ascii_string()?);
     let s3 = s.ascii_string()?;
     if s3.is_some() {
-        return Err(ObjError::assert("MCD_DB_RESPONSE", format!("not None: {s3:?}")));
+        return Err(ObjError::assert(
+            "MCD_DB_RESPONSE",
+            format!("not None: {s3:?}"),
+        ));
     }
     o.set("response_parameters", opt(s)?);
     o.set("response_type", enums::mcd_response_type(s.u16()? as u32)?);
@@ -695,27 +761,56 @@ pub fn mcd_db_diag_com_primitive(s: &mut DbStream) -> Result<Value> {
     if s.u8()? != 0 {
         o.set("request_ref", common::load_reference(s, false, false)?);
     }
-    let coll = RefKind::Reference { third_string: false };
-    o.set("positive_response_ref_collection", common::load_named_reference_collection(s, coll)?);
-    o.set("negative_response_ref_collection", common::load_named_reference_collection(s, coll)?);
-    o.set("functional_class_ref_collection", common::load_named_reference_collection(s, coll)?);
+    let coll = RefKind::Reference {
+        third_string: false,
+    };
+    o.set(
+        "positive_response_ref_collection",
+        common::load_named_reference_collection(s, coll)?,
+    );
+    o.set(
+        "negative_response_ref_collection",
+        common::load_named_reference_collection(s, coll)?,
+    );
+    o.set(
+        "functional_class_ref_collection",
+        common::load_named_reference_collection(s, coll)?,
+    );
     o.set("semantic", s.ascii_string()?);
-    o.set("transmission_mode", enums::mcd_transmission_mode(s.u16()? as u32)?);
+    o.set(
+        "transmission_mode",
+        enums::mcd_transmission_mode(s.u16()? as u32)?,
+    );
     o.set("is_api_executable", s.u8()? != 0);
     o.set("is_no_operataion", s.u8()? != 0);
     o.set("diagnostic_class", s.u8()? as i64);
-    o.set("ecu_state_transition_ref_collection", common::load_named_reference_collection(s, coll)?);
-    o.set("ecu_state_ref_collection", common::load_named_reference_collection(s, coll)?);
+    o.set(
+        "ecu_state_transition_ref_collection",
+        common::load_named_reference_collection(s, coll)?,
+    );
+    o.set(
+        "ecu_state_ref_collection",
+        common::load_named_reference_collection(s, coll)?,
+    );
     let has_suppress = s.u8()? != 0;
     o.set("has_suppress_positive_response_capability", has_suppress);
     if has_suppress {
         o.set("bytefield", common::load_bytefield(s)?);
         let path = s.u8()? != 0;
-        o.set("has_positive_response_suppression_parameter_short_name_path", path);
+        o.set(
+            "has_positive_response_suppression_parameter_short_name_path",
+            path,
+        );
         if path {
-            o.set("positive_response_suppression_parameter_short_name_path", s.ascii_string()?);
+            o.set(
+                "positive_response_suppression_parameter_short_name_path",
+                s.ascii_string()?,
+            );
         } else {
-            o.set("positive_response_suppression_parameter_short_name", s.ascii_string()?);
+            o.set(
+                "positive_response_suppression_parameter_short_name",
+                s.ascii_string()?,
+            );
         }
     }
     Ok(o.into())
@@ -725,22 +820,42 @@ pub fn mcd_db_data_primitive(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
     o.set("access_level", opt(s)?);
     o.set("audience_state", opt(s)?);
-    o.set("repetition_mode", enums::mcd_repetition_mode(0x6600 + s.u8()? as u32)?);
-    o.set("related_data_primitives", common::load_named_reference_collection(s, RefKind::DiagCom)?);
+    o.set(
+        "repetition_mode",
+        enums::mcd_repetition_mode(0x6600 + s.u8()? as u32)?,
+    );
+    o.set(
+        "related_data_primitives",
+        common::load_named_reference_collection(s, RefKind::DiagCom)?,
+    );
     let status = s.u8()?;
-    let default = RefKind::Reference { third_string: false };
+    let default = RefKind::Reference {
+        third_string: false,
+    };
     o.set("disabled_additional_audiences", Value::Null);
     if status & 1 != 0 {
-        o.set("disabled_additional_audiences", common::load_named_reference_collection(s, default)?);
+        o.set(
+            "disabled_additional_audiences",
+            common::load_named_reference_collection(s, default)?,
+        );
     }
     o.set("enabled_additional_audiences", Value::Null);
     if status & 2 != 0 {
-        o.set("enabled_additional_audiences", common::load_named_reference_collection(s, default)?);
+        o.set(
+            "enabled_additional_audiences",
+            common::load_named_reference_collection(s, default)?,
+        );
     }
     if status & 4 != 0 {
-        o.set("special_data_group_refs", common::load_sdg_reference_collection(s)?);
+        o.set(
+            "special_data_group_refs",
+            common::load_sdg_reference_collection(s)?,
+        );
     }
-    o.set("diag_com_primitive", embed(s, mcd_db_diag_com_primitive, "MCD_DB_DIAG_COM_PRIMITIVE")?);
+    o.set(
+        "diag_com_primitive",
+        embed(s, mcd_db_diag_com_primitive, "MCD_DB_DIAG_COM_PRIMITIVE")?,
+    );
     Ok(o.into())
 }
 
@@ -757,13 +872,19 @@ pub fn mcd_db_diag_service(s: &mut DbStream) -> Result<Value> {
     o.set("items", items);
     o.set("runtime_mode", enums::mcd_runtime_mode(s.u16()? as u32)?);
     o.set("is_multiple", s.u8()? != 0);
-    o.set("data_primitive", embed(s, mcd_db_data_primitive, "MCD_DB_DATA_PRIMITIVE")?);
+    o.set(
+        "data_primitive",
+        embed(s, mcd_db_data_primitive, "MCD_DB_DATA_PRIMITIVE")?,
+    );
     Ok(o.into())
 }
 
 pub fn mcd_db_service(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
-    o.set("repetition_mode", enums::mcd_addressing_mode(0x6000 + s.u8()? as u32)?);
+    o.set(
+        "repetition_mode",
+        enums::mcd_addressing_mode(0x6000 + s.u8()? as u32)?,
+    );
     o.extend(mcd_db_diag_service(s)?.into_obj());
     Ok(o.into())
 }
@@ -792,7 +913,10 @@ pub fn mcd_db_job(s: &mut DbStream) -> Result<Value> {
     o.set("revision", s.numeric(4, false)?);
     o.set("db_code_informations", opt(s)?);
     o.set("is_reduced_result_enabled", s.u8()? != 0);
-    o.set("data_primitive", embed(s, mcd_db_data_primitive, "MCD_DB_DATA_PRIMITIVE")?);
+    o.set(
+        "data_primitive",
+        embed(s, mcd_db_data_primitive, "MCD_DB_DATA_PRIMITIVE")?,
+    );
     Ok(o.into())
 }
 
@@ -815,7 +939,10 @@ pub fn mcd_db_diag_trouble_code(s: &mut DbStream) -> Result<Value> {
     o.set("level", s.numeric(4, false)?);
     o.set("trouble_code", s.numeric(4, false)?);
     if s.u8()? != 0 {
-        o.set("special_data_group_refs", common::load_sdg_reference_collection(s)?);
+        o.set(
+            "special_data_group_refs",
+            common::load_sdg_reference_collection(s)?,
+        );
     }
     o.set("trouble_code_text", s.ascii_string()?);
     Ok(o.into())
@@ -827,14 +954,20 @@ pub fn mcd_db_env_data_desc(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
     let s1 = s.unicode_string()?;
     if s1.is_some() {
-        return Err(ObjError::assert("MCD_DB_ENV_DATA_DESC", format!("s1: {s1:?}")));
+        return Err(ObjError::assert(
+            "MCD_DB_ENV_DATA_DESC",
+            format!("s1: {s1:?}"),
+        ));
     }
     o.set("long_name", s.unicode_string()?);
     o.set("short_name", s.ascii_string()?);
     for which in ["s4", "s5", "s6"] {
         let v = s.ascii_string()?;
         if v.is_some() {
-            return Err(ObjError::assert("MCD_DB_ENV_DATA_DESC", format!("{which}: {v:?}")));
+            return Err(ObjError::assert(
+                "MCD_DB_ENV_DATA_DESC",
+                format!("{which}: {v:?}"),
+            ));
         }
     }
     let count = s.numeric(2, false)?;
@@ -894,7 +1027,10 @@ pub fn mcd_db_table(s: &mut DbStream) -> Result<Value> {
     }
     o.set("table_key_map", map);
     o.set("semantic", s.ascii_string()?);
-    o.set("diag_com_primitives_refs", common::load_named_reference_collection(s, RefKind::DiagCom)?);
+    o.set(
+        "diag_com_primitives_refs",
+        common::load_named_reference_collection(s, RefKind::DiagCom)?,
+    );
     if s.u8()? != 0 {
         o.set("dop_simple_ref", common::load_reference(s, false, false)?);
     }
@@ -908,7 +1044,10 @@ pub fn mcd_db_table(s: &mut DbStream) -> Result<Value> {
 
 pub fn mcd_db_matching_parameter(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
-    o.set("diag_com_primitive_ref", common::load_diag_com_reference(s)?);
+    o.set(
+        "diag_com_primitive_ref",
+        common::load_diag_com_reference(s)?,
+    );
     if s.u8()? != 0 {
         o.set("response_parameter_short_name_path", s.ascii_string()?);
     } else {
@@ -943,8 +1082,13 @@ pub fn mcd_db_unit(s: &mut DbStream) -> Result<Value> {
     o.set("physical_dimension", opt(s)?);
     o.set("unit_group_refs", Value::Null);
     if s.u8()? != 0 {
-        let coll = RefKind::Reference { third_string: false };
-        o.set("unit_group_refs", common::load_named_reference_collection(s, coll)?);
+        let coll = RefKind::Reference {
+            third_string: false,
+        };
+        o.set(
+            "unit_group_refs",
+            common::load_named_reference_collection(s, coll)?,
+        );
     }
     Ok(o.into())
 }
@@ -957,11 +1101,22 @@ pub fn mcd_db_unit_group(s: &mut DbStream) -> Result<Value> {
     for which in ["s4", "s5", "s6"] {
         let v = s.ascii_string()?;
         if v.is_some() {
-            return Err(ObjError::assert("MCD_DB_UNIT_GROUP", format!("{which}: {v:?}")));
+            return Err(ObjError::assert(
+                "MCD_DB_UNIT_GROUP",
+                format!("{which}: {v:?}"),
+            ));
         }
     }
     o.set("category", enums::mcd_unit_group_category(s.u16()? as u32)?);
-    o.set("ref_collection", common::load_named_reference_collection(s, RefKind::Reference { third_string: false })?);
+    o.set(
+        "ref_collection",
+        common::load_named_reference_collection(
+            s,
+            RefKind::Reference {
+                third_string: false,
+            },
+        )?,
+    );
     Ok(o.into())
 }
 
@@ -974,7 +1129,10 @@ pub fn mcd_db_physical_dimension(s: &mut DbStream) -> Result<Value> {
     o.set("long_name_id", s.ascii_string()?);
     let s6 = s.ascii_string()?;
     if s6.is_some() {
-        return Err(ObjError::assert("MCD_DB_PHYSICAL_DIMENSION", format!("s6: {s6:?}")));
+        return Err(ObjError::assert(
+            "MCD_DB_PHYSICAL_DIMENSION",
+            format!("s6: {s6:?}"),
+        ));
     }
     for key in [
         "length_exponent",
@@ -1023,7 +1181,12 @@ pub fn mcd_db_ecu_base_variant(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
     o.set(
         "ecu_variant_ref_collection",
-        common::load_named_reference_collection(s, RefKind::Reference { third_string: false })?,
+        common::load_named_reference_collection(
+            s,
+            RefKind::Reference {
+                third_string: false,
+            },
+        )?,
     );
     let count = s.numeric(2, false)?;
     let mut patterns = Vec::new();
@@ -1040,7 +1203,10 @@ pub fn mcd_db_ecu_base_variant(s: &mut DbStream) -> Result<Value> {
 
 pub fn mcd_db_ecu_variant(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
-    o.set("ecu_base_variant_ref", common::load_reference(s, false, false)?);
+    o.set(
+        "ecu_base_variant_ref",
+        common::load_reference(s, false, false)?,
+    );
     o.set("matching_patterns", opt(s)?);
     o.set("ecu", embed(s, mcd_db_ecu, "MCD_DB_ECU")?);
     Ok(o.into())
@@ -1050,7 +1216,12 @@ pub fn mcd_db_functional_group(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
     o.set(
         "group_member_ref_collection",
-        common::load_named_reference_collection(s, RefKind::Reference { third_string: false })?,
+        common::load_named_reference_collection(
+            s,
+            RefKind::Reference {
+                third_string: false,
+            },
+        )?,
     );
     o.set("ecu", embed(s, mcd_db_ecu, "MCD_DB_ECU")?);
     Ok(o.into())
@@ -1060,12 +1231,18 @@ pub fn mcd_db_functional_class(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
     let (s1, s2, s3) = (s.ascii_string()?, s.ascii_string()?, s.ascii_string()?);
     if s1.is_some() || s2.is_some() || s3.is_some() {
-        return Err(ObjError::assert("MCD_DB_FUNCTIONAL_CLASS", format!("not None: {s1:?} {s2:?} {s3:?}")));
+        return Err(ObjError::assert(
+            "MCD_DB_FUNCTIONAL_CLASS",
+            format!("not None: {s1:?} {s2:?} {s3:?}"),
+        ));
     }
     o.set("description", s.unicode_string()?);
     o.set("long_name", s.unicode_string()?);
     o.set("short_name", s.ascii_string()?);
-    o.set("data_primitive_refs", common::load_named_reference_collection(s, RefKind::DiagCom)?);
+    o.set(
+        "data_primitive_refs",
+        common::load_named_reference_collection(s, RefKind::DiagCom)?,
+    );
     Ok(o.into())
 }
 
@@ -1079,31 +1256,61 @@ pub fn db_layer_data(s: &mut DbStream) -> Result<Value> {
     let loc = enums::mcd_location_type(s.u16()? as u32)?;
     o.set("mcd_location_type", loc);
     match loc {
-        "eECU_BASE_VARIANT" => o.set("ecu_base_variant_ref", common::load_reference(s, false, false)?),
+        "eECU_BASE_VARIANT" => o.set(
+            "ecu_base_variant_ref",
+            common::load_reference(s, false, false)?,
+        ),
         "eECU_VARIANT" => o.set("ecu_variant_ref", common::load_reference(s, false, false)?),
-        "eFUNCTIONAL_GROUP" => o.set("functional_group_ref", common::load_reference(s, false, false)?),
+        "eFUNCTIONAL_GROUP" => o.set(
+            "functional_group_ref",
+            common::load_reference(s, false, false)?,
+        ),
         _ => {}
     }
-    o.set("diag_com_refs", common::load_string_to_reference_map(s, false, true, false)?);
+    o.set(
+        "diag_com_refs",
+        common::load_string_to_reference_map(s, false, true, false)?,
+    );
     o.set("dtc_dops", common::load_ascii_string_vector(s)?);
-    o.set("dop_refs_map", common::load_string_to_reference_map(s, false, false, false)?);
-    o.set("table_refs_map", common::load_string_to_reference_map(s, true, false, false)?);
-    o.set("request_refs_map", common::load_string_to_reference_map(s, false, false, false)?);
-    o.set("global_negative_response_refs_map", common::load_string_to_reference_map(s, false, false, false)?);
-    o.set("functional_class_refs_map", common::load_string_to_reference_map(s, false, false, false)?);
+    o.set(
+        "dop_refs_map",
+        common::load_string_to_reference_map(s, false, false, false)?,
+    );
+    o.set(
+        "table_refs_map",
+        common::load_string_to_reference_map(s, true, false, false)?,
+    );
+    o.set(
+        "request_refs_map",
+        common::load_string_to_reference_map(s, false, false, false)?,
+    );
+    o.set(
+        "global_negative_response_refs_map",
+        common::load_string_to_reference_map(s, false, false, false)?,
+    );
+    o.set(
+        "functional_class_refs_map",
+        common::load_string_to_reference_map(s, false, false, false)?,
+    );
     let count = s.numeric(2, false)?;
     let mut fcdp = Vec::new();
     for _ in 0..count {
         let mut item = Object::new();
         item.set("string", s.ascii_string()?);
-        item.set("map", common::load_string_to_reference_map(s, false, true, false)?);
+        item.set(
+            "map",
+            common::load_string_to_reference_map(s, false, true, false)?,
+        );
         fcdp.push(item.into());
     }
     o.set("functional_class_data_primitive_refs_map", fcdp);
     for name in ["ecu_state_chart", "sub_component", "additional_audience"] {
         let m = common::load_string_to_reference_map(s, false, false, false)?;
         if !m.as_list().is_some_and(|l| l.is_empty()) {
-            return Err(ObjError::assert("DB_LAYER_DATA", format!("{name}_ref_map not 0")));
+            return Err(ObjError::assert(
+                "DB_LAYER_DATA",
+                format!("{name}_ref_map not 0"),
+            ));
         }
     }
     let count = s.numeric(2, false)?;
@@ -1116,15 +1323,30 @@ pub fn db_layer_data(s: &mut DbStream) -> Result<Value> {
     }
     o.set("env_data_descs_map", env);
     o.set("parent_layers_vector", common::load_ascii_string_vector(s)?);
-    o.set("shared_data_parent_layers_vector", common::load_ascii_string_vector(s)?);
+    o.set(
+        "shared_data_parent_layers_vector",
+        common::load_ascii_string_vector(s)?,
+    );
     // ODX PARENT-REF removals, keyed by parent pool id. `unk_map1` is empty
     // in all known data.
     o.set("not_inherited_dops_map", common::load_string_vector_map(s)?);
     o.set("unk_map1", common::load_string_vector_map(s)?);
-    o.set("not_inherited_diag_coms_map", common::load_string_vector_map(s)?);
-    o.set("not_inherited_glob_neg_responses_map", common::load_string_vector_map(s)?);
-    o.set("unit_group_refs_map", common::load_string_to_reference_map(s, false, false, false)?);
-    o.set("unit_refs_map", common::load_string_to_reference_map(s, false, false, false)?);
+    o.set(
+        "not_inherited_diag_coms_map",
+        common::load_string_vector_map(s)?,
+    );
+    o.set(
+        "not_inherited_glob_neg_responses_map",
+        common::load_string_vector_map(s)?,
+    );
+    o.set(
+        "unit_group_refs_map",
+        common::load_string_to_reference_map(s, false, false, false)?,
+    );
+    o.set(
+        "unit_refs_map",
+        common::load_string_to_reference_map(s, false, false, false)?,
+    );
     let count = s.numeric(2, false)?;
     let mut pp = Vec::new();
     for _ in 0..count {
@@ -1133,11 +1355,17 @@ pub fn db_layer_data(s: &mut DbStream) -> Result<Value> {
     o.set("protocol_parameters", pp);
     s.u8()?; // discarded
     if s.u8()? != 0 {
-        return Err(ObjError::assert("DB_LAYER_DATA", "special_data_group_refs not 0"));
+        return Err(ObjError::assert(
+            "DB_LAYER_DATA",
+            "special_data_group_refs not 0",
+        ));
     }
     let m = common::load_string_to_reference_map(s, false, false, false)?;
     if !m.as_list().is_some_and(|l| l.is_empty()) {
-        return Err(ObjError::assert("DB_LAYER_DATA", "db_diag_com_object_ref_map not 0"));
+        return Err(ObjError::assert(
+            "DB_LAYER_DATA",
+            "db_diag_com_object_ref_map not 0",
+        ));
     }
     Ok(o.into())
 }
@@ -1150,11 +1378,22 @@ pub fn db_project_data(s: &mut DbStream) -> Result<Value> {
         locs.push(mcd_db_location_references(s)?);
     }
     o.set("location_refs", locs);
-    o.set("functional_group_ref", common::load_reference(s, true, false)?);
-    o.set("ecu_base_variant_ref", common::load_reference(s, true, false)?);
+    o.set(
+        "functional_group_ref",
+        common::load_reference(s, true, false)?,
+    );
+    o.set(
+        "ecu_base_variant_ref",
+        common::load_reference(s, true, false)?,
+    );
     o.set(
         "ecu_variant_ref_collection",
-        common::load_named_reference_collection(s, RefKind::Reference { third_string: false })?,
+        common::load_named_reference_collection(
+            s,
+            RefKind::Reference {
+                third_string: false,
+            },
+        )?,
     );
     o.set("ecu_variant_ref", common::load_reference(s, true, false)?);
     o.set("string1", s.ascii_string()?);
@@ -1207,7 +1446,10 @@ pub fn mcd_db_logical_link(s: &mut DbStream) -> Result<Value> {
     o.set("functional_group_id", s.ascii_string()?);
     o.set("protocol_type", s.ascii_string()?);
     let _logical_link_refs = s.numeric(2, false)?; // warned-on but tolerated
-    o.set("physical_vehicle_link_or_interface_ref", common::load_reference(s, true, false)?);
+    o.set(
+        "physical_vehicle_link_or_interface_ref",
+        common::load_reference(s, true, false)?,
+    );
     o.set("gateway_mode", enums::mcd_gateway_mode(s.u16()? as u32)?);
     o.set("accessed_via_gateway", s.u8()? != 0);
     o.set("link_com_params_map", string_to_object_map(s)?);
@@ -1236,7 +1478,10 @@ pub fn db_com_param_spec(s: &mut DbStream) -> Result<Value> {
 
 pub fn db_vehicle_info_data(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
-    o.set("vehicle_information_refs", common::load_string_to_reference_map(s, false, false, false)?);
+    o.set(
+        "vehicle_information_refs",
+        common::load_string_to_reference_map(s, false, false, false)?,
+    );
     if s.numeric(2, false)? != 0 {
         return Err(ObjError::assert("DB_VEHICLE_INFO_DATA", "counter not 0"));
     }
@@ -1248,7 +1493,10 @@ pub fn db_vehicle_info_data(s: &mut DbStream) -> Result<Value> {
 fn three_nones(s: &mut DbStream, object: &'static str) -> Result<()> {
     let (s1, s2, s3) = (s.ascii_string()?, s.ascii_string()?, s.ascii_string()?);
     if s1.is_some() || s2.is_some() || s3.is_some() {
-        return Err(ObjError::assert(object, format!("not None: {s1:?} {s2:?} {s3:?}")));
+        return Err(ObjError::assert(
+            object,
+            format!("not None: {s1:?} {s2:?} {s3:?}"),
+        ));
     }
     Ok(())
 }
@@ -1259,7 +1507,10 @@ pub fn mcd_db_vehicle_information(s: &mut DbStream) -> Result<Value> {
     o.set("description", s.unicode_string()?);
     o.set("long_name", s.unicode_string()?);
     o.set("short_name", s.ascii_string()?);
-    o.set("logical_links", common::load_named_reference_collection(s, RefKind::Attributed)?);
+    o.set(
+        "logical_links",
+        common::load_named_reference_collection(s, RefKind::Attributed)?,
+    );
     o.set(
         "physical_vehicle_links_or_interfaces",
         common::load_named_reference_collection(s, RefKind::Reference { third_string: true })?,
@@ -1338,17 +1589,39 @@ pub fn mcd_access_key(s: &mut DbStream) -> Result<Value> {
             key.push_str(&format!("[{field}]{v}"));
         }
     };
-    add(&mut key, "Protocol", o.get("protocol").and_then(Value::as_str));
-    add(&mut key, "FunctionalGroup", o.get("functional_group").and_then(Value::as_str));
-    add(&mut key, "EcuBaseVariant", o.get("ecu_base_variant").and_then(Value::as_str));
-    add(&mut key, "EcuVariant", o.get("ecu_variant").and_then(Value::as_str));
+    add(
+        &mut key,
+        "Protocol",
+        o.get("protocol").and_then(Value::as_str),
+    );
+    add(
+        &mut key,
+        "FunctionalGroup",
+        o.get("functional_group").and_then(Value::as_str),
+    );
+    add(
+        &mut key,
+        "EcuBaseVariant",
+        o.get("ecu_base_variant").and_then(Value::as_str),
+    );
+    add(
+        &mut key,
+        "EcuVariant",
+        o.get("ecu_variant").and_then(Value::as_str),
+    );
     o.set("string", key);
     Ok(o.into())
 }
 
 pub fn mcd_audience(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
-    for key in ["supplier", "development", "manufacturing", "after_sales", "after_market"] {
+    for key in [
+        "supplier",
+        "development",
+        "manufacturing",
+        "after_sales",
+        "after_market",
+    ] {
         o.set(key, s.u8()? as i64);
     }
     Ok(o.into())
@@ -1356,8 +1629,11 @@ pub fn mcd_audience(s: &mut DbStream) -> Result<Value> {
 
 pub fn mcd_db_special_data_group_caption(s: &mut DbStream) -> Result<Value> {
     let mut o = Object::new();
-    let (s1, s2, s3) =
-        (s.native_ascii_string()?, s.native_ascii_string()?, s.native_ascii_string()?);
+    let (s1, s2, s3) = (
+        s.native_ascii_string()?,
+        s.native_ascii_string()?,
+        s.native_ascii_string()?,
+    );
     if s1.is_some() || s2.is_some() || s3.is_some() {
         return Err(ObjError::assert(
             "MCD_DB_SPECIAL_DATA_GROUP_CAPTION",

@@ -3,6 +3,7 @@
 //! Shared by the records and basic-settings tabs.
 
 use mcd_db::encode::parse_hex;
+use mcd_flash::FingerprintAttempt;
 
 use crate::util::hex_bytes;
 
@@ -13,6 +14,12 @@ pub const FINGERPRINT_DID: u16 = 0xF198;
 /// `programmingDate` — a 3-byte BCD `YY MM DD` stamp written alongside the
 /// workshop code.
 pub const PROGRAMMING_DATE_DID: u16 = 0xF199;
+
+/// The VW fingerprint record: the BCD date followed by the workshop code,
+/// nine bytes. Written in the programming session; eraseMemory is refused
+/// until it is. `0xF199`/`0xF198` answer requestOutOfRange on an engine
+/// controller.
+pub const FLASH_FINGERPRINT_DID: u16 = 0xF15A;
 
 /// Workshop code pre-seeded into the GUI so the fingerprint write works out
 /// of the box; editable, clear the field to skip the 0xF198 write.
@@ -29,6 +36,33 @@ pub fn fingerprint_writes(workshop_code: &str) -> Result<Vec<(u16, Vec<u8>)>, St
         writes.push((FINGERPRINT_DID, bytes));
     }
     Ok(writes)
+}
+
+/// Fingerprint alternatives for a flash: the `0xF15A` record first, the
+/// `0xF199` / `0xF198` pair as the fallback. `mcd_flash` takes the first the
+/// ECU accepts. `Err` only on invalid workshop-code hex.
+pub fn flash_fingerprint(workshop_code: &str) -> Result<Vec<FingerprintAttempt>, String> {
+    let date = programming_date_bcd();
+    let trimmed = workshop_code.trim();
+    if trimmed.is_empty() {
+        return Ok(vec![vec![(PROGRAMMING_DATE_DID, date)]]);
+    }
+    let code = parse_hex(trimmed).map_err(|e| format!("workshop code: {e}"))?;
+    let mut vw = date.clone();
+    vw.extend_from_slice(&code);
+    Ok(vec![
+        vec![(FLASH_FINGERPRINT_DID, vw)],
+        vec![(PROGRAMMING_DATE_DID, date), (FINGERPRINT_DID, code)],
+    ])
+}
+
+/// [`fingerprint_summary`] over the alternatives.
+pub fn flash_fingerprint_summary(attempts: &[FingerprintAttempt]) -> String {
+    attempts
+        .iter()
+        .map(|writes| fingerprint_summary(writes))
+        .collect::<Vec<_>>()
+        .join(", else ")
 }
 
 /// One-line `0xDID = hex …` summary of prelude DID writes, for the log and
@@ -86,11 +120,43 @@ mod tests {
         assert_eq!(w.len(), 2);
         assert_eq!(w[0].0, PROGRAMMING_DATE_DID);
         assert_eq!(w[0].1.len(), 3);
-        assert_eq!(w[1], (FINGERPRINT_DID, vec![0x00, 0x06, 0x56, 0x2C, 0x00, 0x42]));
+        assert_eq!(
+            w[1],
+            (FINGERPRINT_DID, vec![0x00, 0x06, 0x56, 0x2C, 0x00, 0x42])
+        );
         // A blank workshop code still stamps the date — just no 0xF198.
         let date_only = fingerprint_writes("   ").unwrap();
         assert_eq!(date_only.len(), 1);
         assert_eq!(date_only[0].0, PROGRAMMING_DATE_DID);
         assert!(fingerprint_writes("not hex").is_err());
+    }
+
+    #[test]
+    fn flash_fingerprint_tries_the_vw_record_first() {
+        let attempts = flash_fingerprint("00 06 56 2C 00 42").unwrap();
+        let [vw, iso] = attempts.as_slice() else {
+            panic!("expected two alternatives, got {}", attempts.len());
+        };
+        // 0xF15A: 3-byte BCD date then the six-byte workshop code.
+        let [(did, record)] = vw.as_slice() else {
+            panic!("the VW attempt is one write");
+        };
+        assert_eq!(*did, FLASH_FINGERPRINT_DID);
+        assert_eq!(record.len(), 9);
+        assert_eq!(&record[3..], [0x00, 0x06, 0x56, 0x2C, 0x00, 0x42]);
+        // The fallback is the pair, and both go out together.
+        assert_eq!(iso.len(), 2);
+        assert_eq!(iso[0].0, PROGRAMMING_DATE_DID);
+        assert_eq!(iso[1].0, FINGERPRINT_DID);
+        assert_eq!(iso[0].1, record[..3]);
+
+        // No workshop code: nothing to build a 0xF15A record from, so the date
+        // alone is the only attempt.
+        let bare = flash_fingerprint("  ").unwrap();
+        assert_eq!(
+            bare,
+            vec![vec![(PROGRAMMING_DATE_DID, record[..3].to_vec())]]
+        );
+        assert!(flash_fingerprint("not hex").is_err());
     }
 }

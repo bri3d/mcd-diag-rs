@@ -33,7 +33,10 @@ pub const FAULTCLEAR: &str = "FAULTCLEAR";
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
     #[error("I/O error reading {path}: {source}")]
-    Io { path: String, source: std::io::Error },
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("parse error in {path}: {source}")]
     Parse { path: String, source: DecodeError },
 }

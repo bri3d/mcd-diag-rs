@@ -127,7 +127,12 @@ pub fn load_string_to_reference_map(
         let reference = if is_diag_com {
             load_diag_com_reference(s)?
         } else if is_named {
-            load_named_reference(s, RefKind::Reference { third_string: false })?
+            load_named_reference(
+                s,
+                RefKind::Reference {
+                    third_string: false,
+                },
+            )?
         } else {
             load_reference(s, false, string_vector_in_reference)?
         };

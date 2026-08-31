@@ -45,7 +45,12 @@ default = []
 # fixture from the diagnostic database) and `pack-data` (transcodes the
 # runtime data set to a postcard ZIP).  Off by default — only needed when
 # generating a fixture or packing a release ZIP.
-tools = ["dep:clap", "dep:tracing-subscriber", "dep:mqb-modules", "dep:rayon", "dep:mimalloc"]
+tools = ["pool", "dep:clap", "dep:tracing-subscriber", "dep:mqb-modules", "dep:mimalloc"]
+# Just the `topology::configure_global_pool` rayon glue, without the tool
+# binaries — so `mcd-cli` can size its extraction pool by the same policy
+# without pulling in `zip`-writing / fixture-generation machinery.
+# Topology *detection* itself is std-only and always available.
+pool = ["dep:rayon"]
 
 [dependencies.clap]
 version  = "4"

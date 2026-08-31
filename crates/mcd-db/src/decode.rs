@@ -151,8 +151,7 @@ mod tests {
     fn sanitise_keeps_escaped_quotes_inside_strings() {
         // A `\"` must not end the string early — `Infinity` here stays a word.
         let dirty = br#"{"s": "a \" Infinity", "v": NaN}"#;
-        let value: serde_json::Value =
-            serde_json::from_slice(&sanitise_nonfinite(dirty)).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&sanitise_nonfinite(dirty)).unwrap();
         assert_eq!(value["s"], r#"a " Infinity"#);
         assert!(value["v"].is_null());
     }

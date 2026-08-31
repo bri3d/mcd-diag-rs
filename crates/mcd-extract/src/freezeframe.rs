@@ -41,10 +41,14 @@ pub fn extract_variant(
     let layers = job.layers(protocol);
     // `layers` already starts with the variant's own layer, so the base-variant
     // search finds an own MUX before an inherited one.
-    let search: &[Value] =
-        if job.is_base { &layers } else { std::slice::from_ref(&job.variant_layer) };
-    let Some(mux_ref) =
-        search.iter().find_map(|layer| map_entry(layer, "dop_refs_map", "MUX_DTCExtenDataRecor"))
+    let search: &[Value] = if job.is_base {
+        &layers
+    } else {
+        std::slice::from_ref(&job.variant_layer)
+    };
+    let Some(mux_ref) = search
+        .iter()
+        .find_map(|layer| map_entry(layer, "dop_refs_map", "MUX_DTCExtenDataRecor"))
     else {
         return Ok(None);
     };

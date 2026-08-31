@@ -41,7 +41,9 @@ pub(crate) fn texttable_name_codes(text_table: &Value) -> Result<Vec<(String, i6
         .ok_or_else(|| perr("TEXTTABLE DOP has no compu scales"))?;
     let mut out = Vec::new();
     for scale in scales {
-        let name = field(scale, "compu_const").and_then(|c| field(c, "value")).and_then(Value::as_str);
+        let name = field(scale, "compu_const")
+            .and_then(|c| field(c, "value"))
+            .and_then(Value::as_str);
         let code = field(scale, "compu_const_as_coded_value")
             .and_then(|c| field(c, "value"))
             .and_then(Value::as_int);
@@ -63,10 +65,16 @@ pub(crate) fn table_key_to_struct(
     table_keys: &[&str],
 ) -> Result<(HashMap<String, Value>, Option<String>)> {
     let mut out = HashMap::new();
-    let table_ref = table_keys.iter().find_map(|k| map_entry(layer, "table_refs_map", k));
-    let Some(table_ref) = table_ref else { return Ok((out, None)) };
+    let table_ref = table_keys
+        .iter()
+        .find_map(|k| map_entry(layer, "table_refs_map", k));
+    let Some(table_ref) = table_ref else {
+        return Ok((out, None));
+    };
     let table = project.load_object_by_reference(table_ref)?;
-    let table_long_name = field(&table, "long_name").and_then(Value::as_str).map(str::to_string);
+    let table_long_name = field(&table, "long_name")
+        .and_then(Value::as_str)
+        .map(str::to_string);
 
     for entry in req(&table, "table_key_map")?.as_list().unwrap_or(&[]) {
         let row = project.load_object_by_reference(req(entry, "reference")?)?;

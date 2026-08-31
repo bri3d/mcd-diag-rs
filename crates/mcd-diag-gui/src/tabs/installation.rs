@@ -52,13 +52,21 @@ pub fn view(state: &State) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     if !state.install_rows.is_empty() {
-        let installed = state.install_rows.iter().filter(|r| r.is_installed()).count();
+        let installed = state
+            .install_rows
+            .iter()
+            .filter(|r| r.is_installed())
+            .count();
         let faults = state
             .install_rows
             .iter()
             .filter(|r| r.flag(installation::FAULTS) == Some(true))
             .count();
-        let mismatched = state.install_rows.iter().filter(|r| r.mismatch().is_some()).count();
+        let mismatched = state
+            .install_rows
+            .iter()
+            .filter(|r| r.mismatch().is_some())
+            .count();
         controls = controls.push(space::horizontal());
         controls = controls.push(
             text(format!(
@@ -123,7 +131,10 @@ fn table_view(state: &State) -> Element<'_, Message> {
             .size(12),
         );
     }
-    scrollable(col).width(Length::Fill).height(Length::Fixed(440.0)).into()
+    scrollable(col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 fn header_row<'a>() -> Element<'a, Message> {
@@ -142,7 +153,9 @@ fn header_row<'a>() -> Element<'a, Message> {
 fn node_row<'a>(state: &'a State, r: &'a InstallationRow, busy: bool) -> Element<'a, Message> {
     let name = r.name.clone().unwrap_or_else(|| "—".to_string());
     let mut out = row![
-        text(format!("0x{:02X}", r.node)).size(12).width(Length::Fixed(50.0)),
+        text(format!("0x{:02X}", r.node))
+            .size(12)
+            .width(Length::Fixed(50.0)),
         text(name)
             .size(12)
             .width(Length::Fixed(240.0))
@@ -152,7 +165,10 @@ fn node_row<'a>(state: &'a State, r: &'a InstallationRow, busy: bool) -> Element
     .align_y(Alignment::Center);
 
     for (did, _, width) in COLUMNS {
-        let cell = r.label(did).map(str::to_string).unwrap_or_else(|| "—".to_string());
+        let cell = r
+            .label(did)
+            .map(str::to_string)
+            .unwrap_or_else(|| "—".to_string());
         out = out.push(text(cell).size(12).width(Length::Fixed(width)));
     }
 
@@ -226,7 +242,10 @@ pub fn read_list(state: &mut State) -> Task<Message> {
         None => LIST_DIDS.to_vec(),
     };
     state.status = Status::ReadingInstallationList;
-    state.log(format!("Reading installation list ({} tables)…", dids.len()));
+    state.log(format!(
+        "Reading installation list ({} tables)…",
+        dids.len()
+    ));
     Task::future(async move { Message::InstallationListResult(handle.read_dids(dids).await) })
 }
 
@@ -249,7 +268,11 @@ pub fn handle_read(
             ));
             state.install_raw = raw;
             state.rebuild_install_rows();
-            let installed = state.install_rows.iter().filter(|r| r.is_installed()).count();
+            let installed = state
+                .install_rows
+                .iter()
+                .filter(|r| r.is_installed())
+                .count();
             let unresolved = state
                 .install_rows
                 .iter()

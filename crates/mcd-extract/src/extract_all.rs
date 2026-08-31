@@ -14,12 +14,16 @@ use serde_json::{json, Map, Value as J};
 use mcd_schema::{LogicalLink, Protocol, RoutingTable};
 
 use crate::{
-    apply_translated_names, extract_basic_settings, extract_dtcs, extract_freezeframes,
-    extract_doip_tester, extract_logical_links, extract_output_tests, extract_patterns,
-    extract_routing, extract_services,
-    extract_table_section, plan_base_variant, protocol_layer_data, Project, RoutingEntry,
-    SectionFile, Translations, VariantJob, ADAPTATIONS, CODING, MWB,
+    apply_translated_names, extract_basic_settings, extract_doip_tester, extract_dtcs,
+    extract_freezeframes, extract_logical_links, extract_output_tests, extract_patterns,
+    extract_routing, extract_services, extract_table_section, plan_base_variant,
+    protocol_layer_data, Project, RoutingEntry, SectionFile, Translations, VariantJob, ADAPTATIONS,
+    CODING, MWB,
 };
+
+/// One platform ready to extract: its name, its project directory, and the
+/// diagnosable base variants found in it (pool id + protocol).
+type PlatformJob = (String, PathBuf, Vec<(String, Protocol)>);
 
 /// Section directories in the order they appear in the run report / `index.json`.
 const OPT_SECTIONS: &[&str] = &[
@@ -97,12 +101,16 @@ pub fn run_extract(
 
     report(ExtractPhase::DiscoveringPlatforms, 0, 0);
     let discovered = discover_platforms(&opts.input, opts.platform.as_deref())?;
-    report(ExtractPhase::DiscoveringPlatforms, discovered.len() as u64, discovered.len() as u64);
+    report(
+        ExtractPhase::DiscoveringPlatforms,
+        discovered.len() as u64,
+        discovered.len() as u64,
+    );
 
     // Enumerate the diagnosable (UDS + KWP2000-on-TP2.0) base variants per
     // platform, and drop platforms that have none. KWP/K-Line/OBD-CAN-ISO-only
     // legacy platforms with neither are skipped.
-    let platforms: Vec<(String, PathBuf, Vec<(String, Protocol)>)> = discovered
+    let platforms: Vec<PlatformJob> = discovered
         .into_iter()
         .map(|(name, dir)| bv_pool_ids(&dir).map(|ids| (name, dir, ids)))
         .collect::<std::io::Result<Vec<_>>>()
@@ -140,7 +148,11 @@ pub fn run_extract(
         .map(protocol_layer_data)
         .collect::<crate::Result<_>>()
         .map_err(|e| format!("load protocol layer data: {e}"))?;
-    report(ExtractPhase::OpeningProjects, plat_names.len() as u64, plat_names.len() as u64);
+    report(
+        ExtractPhase::OpeningProjects,
+        plat_names.len() as u64,
+        plat_names.len() as u64,
+    );
 
     // Flat `(platform index, base-variant pool id, protocol)` list.
     let bv_list: Vec<(usize, String, Protocol)> = platforms
@@ -195,10 +207,12 @@ pub fn run_extract(
     let jobs: Vec<(usize, VariantJob)> = bv_list
         .par_iter()
         .filter(|(_, _, proto)| *proto == Protocol::Uds)
-        .map(|(i, pool_id, _)| match plan_base_variant(&projects[*i], pool_id) {
-            Ok(vs) => Ok(vs.into_iter().map(|v| (*i, v)).collect::<Vec<_>>()),
-            Err(e) => Err(format!("{}/{pool_id}: plan: {e}", plat_names[*i])),
-        })
+        .map(
+            |(i, pool_id, _)| match plan_base_variant(&projects[*i], pool_id) {
+                Ok(vs) => Ok(vs.into_iter().map(|v| (*i, v)).collect::<Vec<_>>()),
+                Err(e) => Err(format!("{}/{pool_id}: plan: {e}", plat_names[*i])),
+            },
+        )
         .collect::<Vec<_>>()
         .into_iter()
         .filter_map(|r| match r {
@@ -210,7 +224,11 @@ pub fn run_extract(
         })
         .flatten()
         .collect();
-    report(ExtractPhase::PlanningJobs, bv_list.len() as u64, bv_list.len() as u64);
+    report(
+        ExtractPhase::PlanningJobs,
+        bv_list.len() as u64,
+        bv_list.len() as u64,
+    );
 
     // ── Extract — fully parallel, lock-free.
     let total_jobs = jobs.len() as u64;
@@ -242,8 +260,12 @@ pub fn run_extract(
     // ── index.json manifest.
     report(ExtractPhase::WritingIndex, 0, 1);
     results.sort_by(|a, b| {
-        (a.plat_idx, &a.bv_name, !a.is_base, &a.variant_name)
-            .cmp(&(b.plat_idx, &b.bv_name, !b.is_base, &b.variant_name))
+        (a.plat_idx, &a.bv_name, !a.is_base, &a.variant_name).cmp(&(
+            b.plat_idx,
+            &b.bv_name,
+            !b.is_base,
+            &b.variant_name,
+        ))
     });
     let index = build_index(&results);
     let index_bytes = serde_json::to_vec_pretty(&index)?;
@@ -280,9 +302,16 @@ pub fn run_extract(
     // Section count report goes to tracing for CLI consumers.
     tracing::info!(?stats, "extract complete");
     for &section in OPT_SECTIONS {
-        tracing::info!("  {section:<14} {}", per_section.get(section).copied().unwrap_or(0));
+        tracing::info!(
+            "  {section:<14} {}",
+            per_section.get(section).copied().unwrap_or(0)
+        );
     }
-    tracing::info!("  {:<14} {}", "DTCs", per_section.get("DTCs").copied().unwrap_or(0));
+    tracing::info!(
+        "  {:<14} {}",
+        "DTCs",
+        per_section.get("DTCs").copied().unwrap_or(0)
+    );
     tracing::info!("  {:<14} {}", "Routing", plat_names.len());
 
     Ok((stats, all_errors))
@@ -315,11 +344,20 @@ fn extract_one_job(
 
     let opt_runs: [(&'static str, crate::Result<Option<SectionFile>>); 8] = [
         ("PIDs", extract_table_section(project, protocol, job, MWB)),
-        ("Adapts", extract_table_section(project, protocol, job, ADAPTATIONS)),
-        ("Coding", extract_table_section(project, protocol, job, CODING)),
+        (
+            "Adapts",
+            extract_table_section(project, protocol, job, ADAPTATIONS),
+        ),
+        (
+            "Coding",
+            extract_table_section(project, protocol, job, CODING),
+        ),
         ("FreezeFrame", extract_freezeframes(project, protocol, job)),
         ("Patterns", extract_patterns(project, job)),
-        ("BasicSettings", extract_basic_settings(project, protocol, job)),
+        (
+            "BasicSettings",
+            extract_basic_settings(project, protocol, job),
+        ),
         ("OutputTests", extract_output_tests(project, protocol, job)),
         ("Services", extract_services(project, protocol, job)),
     ];
@@ -390,9 +428,16 @@ fn write_routing(
     for (idx, plat) in plat_names.iter().enumerate() {
         let entries = std::mem::take(&mut by_plat[idx]);
         // `BTreeMap` keeps the BV order deterministic (sorted by name).
-        let addresses = entries.into_iter().map(|e| (e.bv_name, e.addresses)).collect();
+        let addresses = entries
+            .into_iter()
+            .map(|e| (e.bv_name, e.addresses))
+            .collect();
         let links = std::mem::take(&mut links[idx]);
-        let table = RoutingTable { platform: plat.clone(), addresses, links };
+        let table = RoutingTable {
+            platform: plat.clone(),
+            addresses,
+            links,
+        };
         let dir = out.join("Routing").join(plat);
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         fs::write(dir.join("routing.json"), serde_json::to_vec_pretty(&table)?)?;
@@ -480,7 +525,10 @@ fn discover_platforms(
     if platforms.is_empty() {
         return Err(match filter {
             Some(f) => format!("no platform directory named {f} under {}", input.display()),
-            None => format!("no MCD platform directories found under {}", input.display()),
+            None => format!(
+                "no MCD platform directories found under {}",
+                input.display()
+            ),
         }
         .into());
     }
@@ -498,7 +546,11 @@ fn discover_platforms(
 fn bv_pool_ids(dir: &Path) -> std::io::Result<Vec<(String, Protocol)>> {
     let mut ids: Vec<(String, Protocol)> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".bv.db")))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".bv.db"))
+        })
         .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
         .filter_map(|stem| {
             if stem.ends_with("UDS.bv") {
@@ -515,5 +567,7 @@ fn bv_pool_ids(dir: &Path) -> std::io::Result<Vec<(String, Protocol)>> {
 }
 
 fn dir_name(dir: &Path) -> String {
-    dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    dir.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }

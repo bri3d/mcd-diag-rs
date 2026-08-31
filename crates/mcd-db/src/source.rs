@@ -124,8 +124,7 @@ impl McdSource {
             McdSource::Dir(root) => std::fs::read_to_string(join_rel(root, rel)),
             McdSource::Zip(_) => {
                 let bytes = self.read(rel)?;
-                String::from_utf8(bytes)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+                String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
             }
         }
     }
@@ -147,7 +146,9 @@ impl McdSource {
             McdSource::Dir(root) => join_rel(root, rel).is_dir(),
             McdSource::Zip(z) => {
                 let dir_prefix = format!("{}{}/", z.prefix, rel);
-                let start = z.names.partition_point(|n| n.as_str() < dir_prefix.as_str());
+                let start = z
+                    .names
+                    .partition_point(|n| n.as_str() < dir_prefix.as_str());
                 z.names
                     .get(start)
                     .map(|n| n.starts_with(&dir_prefix))
@@ -183,7 +184,9 @@ impl McdSource {
                 } else {
                     format!("{}{}/", z.prefix, rel)
                 };
-                let start = z.names.partition_point(|n| n.as_str() < dir_prefix.as_str());
+                let start = z
+                    .names
+                    .partition_point(|n| n.as_str() < dir_prefix.as_str());
                 let mut files = BTreeSet::new();
                 let mut dirs = BTreeSet::new();
                 for n in &z.names[start..] {
@@ -250,9 +253,7 @@ fn detect_prefix(names: &[String]) -> String {
 fn zip_to_io(e: zip::result::ZipError) -> io::Error {
     use zip::result::ZipError;
     match e {
-        ZipError::FileNotFound => {
-            io::Error::new(io::ErrorKind::NotFound, "entry not in archive")
-        }
+        ZipError::FileNotFound => io::Error::new(io::ErrorKind::NotFound, "entry not in archive"),
         ZipError::Io(io) => io,
         other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
     }
@@ -288,7 +289,8 @@ mod tests {
         assert!(src.is_zip());
         assert_eq!(src.read("Routing/VW37X/routing.json").unwrap(), b"{}");
         assert_eq!(
-            src.read_to_string("PIDs/VW37X/BV_X/MWB_BV_BV_X.json").unwrap(),
+            src.read_to_string("PIDs/VW37X/BV_X/MWB_BV_BV_X.json")
+                .unwrap(),
             "[]"
         );
         assert!(src.file_exists("PIDs/VW37X/BV_X/MWB_EV_X_001.json"));
@@ -310,10 +312,7 @@ mod tests {
     fn zip_nested_root_prefix_is_detected() {
         // PowerShell `Compress-Archive` of the folder nests the tree under an
         // extra root directory — the relative API must hide that.
-        let zip = make_zip(&[(
-            "MCD_Data_Output/PIDs/VW37X/BV_X/MWB_BV_BV_X.json",
-            b"[]",
-        )]);
+        let zip = make_zip(&[("MCD_Data_Output/PIDs/VW37X/BV_X/MWB_BV_BV_X.json", b"[]")]);
         let src = McdSource::open_zip(zip.path()).unwrap();
         assert_eq!(src.read("PIDs/VW37X/BV_X/MWB_BV_BV_X.json").unwrap(), b"[]");
         let (_, platforms) = src.list("PIDs");

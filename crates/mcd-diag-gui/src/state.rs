@@ -13,8 +13,17 @@ use mcd_db::installation::{InstallationCatalog, InstallationRow, NodeResolver};
 use mcd_db::model::DidDef;
 use mcd_db::mwb::Mwb;
 use mcd_db::output_tests::OutputTestsFile;
-use mcd_db::services::ClearRequest;
 use mcd_db::routing::RoutingCache;
+use mcd_db::services::ClearRequest;
+use mcd_flash::{ExecOptions, FlashPlan};
+use mcd_schema::ServicesFile;
+
+/// STmin the GUI starts with. Modules vary — Simos tolerates 400 µs, the
+/// transmission and AWD controllers want 900 µs — so the field is editable.
+pub const DEFAULT_STMIN_US: u32 = 300;
+
+/// Lines kept in the log pane — enough to hold a whole flash sequence.
+const LOG_LINES: usize = 4000;
 
 // ─── Interface kinds ────────────────────────────────────────────────────────
 
@@ -36,6 +45,12 @@ impl InterfaceKind {
         Self::DoIp,
         Self::Fake,
     ];
+
+    /// Whether this interface talks ISO-TP over a CAN bus, so STmin applies.
+    pub fn is_can(self) -> bool {
+        matches!(self, Self::Panda | Self::J2534 | Self::J2534IsoTp)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Panda => "Panda (USB)",
@@ -61,7 +76,11 @@ pub struct DoIpEntity {
 
 impl std::fmt::Display for DoIpEntity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let vin = if self.vin.is_empty() { "<no VIN>" } else { &self.vin };
+        let vin = if self.vin.is_empty() {
+            "<no VIN>"
+        } else {
+            &self.vin
+        };
         write!(f, "{} — {vin} (0x{:04X})", self.host, self.logical_address)
     }
 }
@@ -86,10 +105,13 @@ pub enum Tab {
     OutputTests,
     /// Only offered by the gateway — see [`State::tab_available`].
     InstallationList,
+    /// Only offered where the module's service catalog carries the
+    /// programming services — see [`State::tab_available`].
+    Flash,
 }
 
 impl Tab {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Identification,
         Self::Dids,
         Self::Dtcs,
@@ -98,6 +120,7 @@ impl Tab {
         Self::BasicSettings,
         Self::OutputTests,
         Self::InstallationList,
+        Self::Flash,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -109,6 +132,7 @@ impl Tab {
             Self::BasicSettings => "Basic Settings",
             Self::OutputTests => "Output Tests",
             Self::InstallationList => "Installation List",
+            Self::Flash => "Flash",
         }
     }
 }
@@ -247,6 +271,9 @@ pub struct EcuSession {
     /// Fault clears this base variant implements, most-preferred first.
     /// Empty when the data set predates the `Services` section.
     pub clears: Vec<ClearRequest>,
+    /// The base variant's whole resolved service catalog — the source of
+    /// `clears`, and what a flash encodes each of its requests from.
+    pub services: Option<Arc<ServicesFile>>,
 }
 
 // ─── State ──────────────────────────────────────────────────────────────────
@@ -271,6 +298,10 @@ pub struct State {
     // Interface
     pub interface_kind: InterfaceKind,
     pub j2534_dll_path: String,
+    /// STmin in µs — the gap the tester leaves between the consecutive frames
+    /// it transmits, overriding what the ECU asks for in its flow control.
+    /// Blank leaves the ECU's value. Applied at connect.
+    pub stmin_input: String,
     pub fake_path: String,
     /// DoIP entity host — typed, or filled in by picking a discovered entity.
     pub doip_host: String,
@@ -381,6 +412,154 @@ pub struct State {
     pub install_show_all: bool,
     /// Substring filter over node name / number / base variant.
     pub install_filter: String,
+
+    // Flash
+    /// Path of the picked FRF / ODX.
+    pub flash_file: String,
+    /// Flash containers parsed out of that file, one per ODX-F container.
+    /// An FRF usually carries exactly one.
+    pub flash_candidates: Vec<FlashCandidate>,
+    /// Index into `flash_candidates` of the container to flash.
+    pub selected_flash: Option<usize>,
+    /// Why the last pick produced no usable container.
+    pub flash_load_error: Option<String>,
+    /// True while the picked file is being decrypted and parsed.
+    pub flash_loading: bool,
+    /// The [`ExecOptions`] gates the Flash tab exposes.
+    pub flash_options: FlashOptions,
+    /// Set by "Flash…"; the confirm button is what starts the run.
+    pub flash_confirm: bool,
+    /// Live progress of the running (or last) flash.
+    pub flash_run: FlashRunState,
+}
+
+/// One ODX-F flash container found in the picked file, reduced to its plan.
+#[derive(Debug, Clone)]
+pub struct FlashCandidate {
+    /// Where it came from: the ODX entry's name inside the FRF, or the file
+    /// name when an ODX was picked directly.
+    pub source: String,
+    pub plan: FlashPlan,
+}
+
+/// The parts of [`ExecOptions`] the Flash tab exposes.
+///
+/// The transfer-size ceiling is left at the executor's default — it is
+/// negotiated down from `RequestDownload`'s answer anyway.
+#[derive(Debug, Clone)]
+pub struct FlashOptions {
+    pub check_idents: bool,
+    pub check_preconditions: bool,
+    pub check_dependencies: bool,
+    pub quiet_the_bus: bool,
+    pub clear_emission_dtcs: bool,
+    pub reset_after: bool,
+    /// `SecurityAccess` requestSeed level, as typed, in hex.
+    pub security_level: String,
+}
+
+impl Default for FlashOptions {
+    fn default() -> Self {
+        let defaults = ExecOptions::default();
+        Self {
+            check_idents: defaults.check_idents,
+            check_preconditions: defaults.check_preconditions,
+            check_dependencies: defaults.check_dependencies,
+            quiet_the_bus: defaults.quiet_the_bus,
+            clear_emission_dtcs: defaults.clear_emission_dtcs,
+            reset_after: defaults.reset_after,
+            security_level: format!("{:02X}", defaults.security_level),
+        }
+    }
+}
+
+impl FlashOptions {
+    /// The typed security level, or `None` when the field is not hex.
+    pub fn parsed_security_level(&self) -> Option<u8> {
+        u8::from_str_radix(self.security_level.trim().trim_start_matches("0x"), 16).ok()
+    }
+
+    /// The executor options these describe. An unparseable level falls back
+    /// to the default; the view refuses the flash in that case, so this only
+    /// keeps the request preview honest.
+    pub fn to_exec(&self) -> ExecOptions {
+        let defaults = ExecOptions::default();
+        ExecOptions {
+            security_level: self
+                .parsed_security_level()
+                .unwrap_or(defaults.security_level),
+            check_idents: self.check_idents,
+            check_preconditions: self.check_preconditions,
+            check_dependencies: self.check_dependencies,
+            quiet_the_bus: self.quiet_the_bus,
+            clear_emission_dtcs: self.clear_emission_dtcs,
+            reset_after: self.reset_after,
+            ..defaults
+        }
+    }
+}
+
+/// Which of the executor's safety gates a checkbox toggles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlashGate {
+    /// Read each `EXPECTED-IDENT` off the ECU and refuse a mismatch.
+    Idents,
+    /// Run `checkProgrammingPreconditions` before the first block.
+    Preconditions,
+    /// Run `checkProgrammingDependencies` after the last one.
+    Dependencies,
+    /// Switch DTC storing and the other modules' transmitters off for the
+    /// flash, bus-wide, and back on afterwards.
+    QuietTheBus,
+    /// Send OBD-II mode `$04` and re-check when the readiness code is the
+    /// ECU's only unfulfilled precondition.
+    ClearEmissionDtcs,
+    /// `ECUReset` hardReset once the blocks are written and checked.
+    ResetAfter,
+}
+
+/// Lifecycle of a flash run in the GUI.
+#[derive(Debug, Default, Clone)]
+pub enum FlashRunState {
+    /// Nothing has been flashed this session.
+    #[default]
+    Idle,
+    /// The plan is on the wire. `phase` is the last progress report as text;
+    /// `sent`/`total` track the block currently transferring.
+    Running {
+        phase: String,
+        sent: usize,
+        total: usize,
+    },
+    /// The whole plan completed.
+    Complete,
+    /// The run stopped. The message is in `state.log` too, and the ECU may be
+    /// left partly programmed.
+    Error(String),
+}
+
+impl FlashRunState {
+    pub fn is_running(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Idle => "Idle".into(),
+            Self::Running { phase, .. } => phase.clone(),
+            Self::Complete => "Complete — the ECU is programmed".into(),
+            Self::Error(e) => format!("Failed: {e}"),
+        }
+    }
+
+    /// Fraction of the transferring block already sent, for the progress bar.
+    /// `None` outside a transfer, where there is nothing to measure.
+    pub fn fraction(&self) -> Option<f32> {
+        match self {
+            Self::Running { sent, total, .. } if *total > 0 => Some(*sent as f32 / *total as f32),
+            _ => None,
+        }
+    }
 }
 
 /// One decoded extended-data record returned by UDS 0x19 0x06 for a single DTC.
@@ -525,6 +704,7 @@ impl State {
     pub fn initial() -> Self {
         Self {
             workshop_code: crate::fingerprint::DEFAULT_WORKSHOP_CODE.to_string(),
+            stmin_input: DEFAULT_STMIN_US.to_string(),
             ..Self::default()
         }
     }
@@ -532,9 +712,15 @@ impl State {
     pub fn log(&mut self, msg: impl Into<String>) {
         let line = msg.into();
         tracing::info!("{line}");
+        self.push_log(line);
+    }
+
+    /// Append without emitting a `tracing` event: the protocol trace arrives
+    /// *from* `tracing` and must not be published back to it.
+    pub fn push_log(&mut self, line: String) {
         self.log.push(line);
-        if self.log.len() > 500 {
-            let drop = self.log.len() - 500;
+        if self.log.len() > LOG_LINES {
+            let drop = self.log.len() - LOG_LINES;
             self.log.drain(0..drop);
         }
     }
@@ -543,6 +729,15 @@ impl State {
     /// Call after every assignment to `base_variants`.
     pub fn sync_bv_combo(&mut self) {
         self.bv_combo = combo_box::State::new(self.base_variants.clone());
+    }
+
+    /// The STmin override to open the transport with, `None` to leave the
+    /// ECU's own value. Unparseable text reads as blank.
+    pub fn stmin_us(&self) -> Option<u32> {
+        if !self.interface_kind.is_can() {
+            return None;
+        }
+        self.stmin_input.trim().parse().ok()
     }
 
     pub fn current_bv(&self) -> Option<&BaseVariantIndex> {
@@ -556,9 +751,7 @@ impl State {
     /// setup panel hides the MCD-root browse row — the data was found
     /// automatically next to the executable.
     pub fn data_from_zip(&self) -> bool {
-        self.index
-            .as_ref()
-            .is_some_and(|i| i.source.is_zip())
+        self.index.as_ref().is_some_and(|i| i.source.is_zip())
     }
 
     /// Short label for the loaded data source (a ZIP path or a directory).
@@ -573,6 +766,11 @@ impl State {
         let bs = self.session.basic_settings.as_ref()?;
         let rid = self.selected_routine?;
         bs.routines.iter().find(|r| r.rid == rid)
+    }
+
+    /// The flash container the user picked, if any.
+    pub fn selected_flash_candidate(&self) -> Option<&FlashCandidate> {
+        self.flash_candidates.get(self.selected_flash?)
     }
 
     pub fn selected_test_def(&self) -> Option<&mcd_db::output_tests::OutputTest> {
@@ -644,6 +842,14 @@ impl State {
                 .installation
                 .as_ref()
                 .is_some_and(|c| !c.is_empty()),
+            // A flash is encoded entirely from the module's own service
+            // catalog, so a module whose catalog lacks the programming
+            // services cannot be flashed and is not offered the tab.
+            Tab::Flash => self
+                .session
+                .services
+                .as_ref()
+                .is_some_and(|s| mcd_flash::supports_programming(s)),
             _ => true,
         }
     }
@@ -652,10 +858,7 @@ impl State {
     /// after a read completes.
     pub fn rebuild_install_rows(&mut self) {
         self.install_rows = match self.session.installation.as_ref() {
-            Some(catalog) => catalog.join(
-                &self.install_raw,
-                self.session.node_resolver.as_deref(),
-            ),
+            Some(catalog) => catalog.join(&self.install_raw, self.session.node_resolver.as_deref()),
             None => Vec::new(),
         };
     }
@@ -698,6 +901,7 @@ pub enum Status {
     ReadingInstallationList,
     WritingRecord,
     LoggingIn,
+    Flashing,
     Error(String),
 }
 
@@ -717,6 +921,7 @@ impl Status {
                 | Status::ReadingInstallationList
                 | Status::WritingRecord
                 | Status::LoggingIn
+                | Status::Flashing
         )
     }
 
@@ -734,7 +939,61 @@ impl Status {
             Status::ReadingInstallationList => "Reading installation list…".into(),
             Status::WritingRecord => "Writing…".into(),
             Status::LoggingIn => "Security login…".into(),
+            Status::Flashing => "Flashing…".into(),
             Status::Error(e) => format!("Error: {e}"),
         }
+    }
+}
+
+/// The base variant to pre-select when a platform is chosen: the gateway,
+/// because it is the module that publishes the whole-vehicle installation
+/// list and so is the usual first stop. Only a default — the combo box stays
+/// free to pick anything else.
+///
+/// The UDS gateway is preferred over its TP2.0/KWP sibling, which carries
+/// only routing data (see the workspace guide, *KWP2000-on-CAN*).
+pub fn default_base_variant(base_variants: &[String]) -> Option<String> {
+    let gateway = |b: &&String| b.starts_with("BV_Gatew");
+    base_variants
+        .iter()
+        .find(|b| *b == "BV_GatewUDS")
+        .or_else(|| {
+            base_variants
+                .iter()
+                .find(|b| gateway(b) && b.ends_with("UDS"))
+        })
+        .or_else(|| base_variants.iter().find(gateway))
+        .cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_base_variant;
+
+    fn bvs(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn prefers_the_uds_gateway() {
+        let list = bvs(&["BV_BrakeBoostUDS", "BV_GatewKWP2000CAN20", "BV_GatewUDS"]);
+        assert_eq!(
+            default_base_variant(&list).as_deref(),
+            Some("BV_GatewUDS"),
+            "the KWP stub must not win over the UDS gateway"
+        );
+    }
+
+    #[test]
+    fn falls_back_to_any_gateway_then_to_nothing() {
+        assert_eq!(
+            default_base_variant(&bvs(&["BV_GatewMQBEvoUDS", "BV_EnginContrModul1UDS"])).as_deref(),
+            Some("BV_GatewMQBEvoUDS")
+        );
+        assert_eq!(
+            default_base_variant(&bvs(&["BV_GatewKWP2000CAN20"])).as_deref(),
+            Some("BV_GatewKWP2000CAN20")
+        );
+        assert_eq!(default_base_variant(&bvs(&["BV_BrakeBoostUDS"])), None);
     }
 }

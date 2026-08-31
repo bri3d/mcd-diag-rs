@@ -87,7 +87,8 @@ fn keys_and_table(
         .find(|e| field(e, "map_key").and_then(Value::as_str) == Some(section.service_name));
     let Some(entry) = entry else { return Ok(None) };
 
-    let service = project.load_object_by_reference(req(req(entry, "reference")?, "attrib_obj_ref")?)?;
+    let service =
+        project.load_object_by_reference(req(req(entry, "reference")?, "attrib_obj_ref")?)?;
     let diag_com = req(req(&service, "data_primitive")?, "diag_com_primitive")?;
 
     // The table parameters live in the request, or in the single positive response.
@@ -102,7 +103,11 @@ fn keys_and_table(
         }
         project.load_object_by_reference(req(&positive[0], "reference")?)?
     };
-    let params_key = if section.use_request { "request_parameters" } else { "response_parameters" };
+    let params_key = if section.use_request {
+        "request_parameters"
+    } else {
+        "response_parameters"
+    };
 
     let mut table_key = None;
     let mut table_struct = None;
@@ -125,8 +130,15 @@ fn keys_and_table(
     let parsed_struct = parse_dop(project, layers, table_struct)?;
 
     let mut keys = Vec::new();
-    for k in parsed_keys.get("keys").and_then(J::as_array).unwrap_or(&Vec::new()) {
-        let did = k.get("key_value").and_then(J::as_i64).ok_or_else(|| perr("key has no DID"))?;
+    for k in parsed_keys
+        .get("keys")
+        .and_then(J::as_array)
+        .unwrap_or(&Vec::new())
+    {
+        let did = k
+            .get("key_value")
+            .and_then(J::as_i64)
+            .ok_or_else(|| perr("key has no DID"))?;
         keys.push((
             did,
             k.get("long_name").cloned().unwrap_or(J::Null),
@@ -134,7 +146,11 @@ fn keys_and_table(
         ));
     }
     let mut rows = HashMap::new();
-    for row in parsed_struct.get("table_rows").and_then(J::as_array).unwrap_or(&Vec::new()) {
+    for row in parsed_struct
+        .get("table_rows")
+        .and_then(J::as_array)
+        .unwrap_or(&Vec::new())
+    {
         if let Some(name) = row.get("long_name").and_then(J::as_str) {
             rows.insert(name.to_string(), row.clone());
         }
@@ -146,7 +162,9 @@ fn check_position(param: &Value, expected_byte: i64, ctx: &str) -> Result<()> {
     let byte = field(param, "byte_position").and_then(Value::as_int);
     let bit = field(param, "bit_position").and_then(Value::as_int);
     if byte != Some(expected_byte) || bit != Some(0) {
-        return Err(perr(format!("{ctx}: expected byte {expected_byte} bit 0, got {byte:?}/{bit:?}")));
+        return Err(perr(format!(
+            "{ctx}: expected byte {expected_byte} bit 0, got {byte:?}/{bit:?}"
+        )));
     }
     Ok(())
 }

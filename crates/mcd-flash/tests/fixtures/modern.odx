@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ODX xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="odx.xsd" MODEL-VERSION="2.0.1">
+  <FLASH ID="FL_TEST0002">
+    <SHORT-NAME>FL_TEST0002</SHORT-NAME>
+    <ECU-MEMS>
+      <ECU-MEM ID="EMEM_M">
+        <SHORT-NAME>EMEM_M</SHORT-NAME>
+        <MEM>
+          <SESSIONS>
+            <SESSION ID="EMEM_M.SES_M">
+              <SHORT-NAME>SES_M</SHORT-NAME>
+              <SECURITYS>
+                <SECURITY>
+                  <SECURITY-METHOD TYPE="A_ASCIISTRING">ALFID</SECURITY-METHOD>
+                  <FW-SIGNATURE TYPE="A_BYTEFIELD">0141</FW-SIGNATURE>
+                </SECURITY>
+                <SECURITY>
+                  <SECURITY-METHOD TYPE="A_ASCIISTRING">CRC</SECURITY-METHOD>
+                  <FW-CHECKSUM TYPE="A_BYTEFIELD">00000000</FW-CHECKSUM>
+                  <VALIDITY-FOR TYPE="A_ASCIISTRING">DB_01FLASHDATA</VALIDITY-FOR>
+                </SECURITY>
+              </SECURITYS>
+              <DATABLOCK-REFS>
+                <DATABLOCK-REF ID-REF="EMEM_M.DB_01FLASHDATA"/>
+              </DATABLOCK-REFS>
+              <SDGS>
+                <SDG>
+                  <SDG-CAPTION ID="EMEM_M.SES_M.SDGC_ECUMEMSPEC">
+                    <SHORT-NAME>SDGC_ECUMEMSPEC</SHORT-NAME>
+                    <LONG-NAME>ECU-MEM-SPEC</LONG-NAME>
+                  </SDG-CAPTION>
+                  <SD SI="ECU-MEM-SPEC-VERSION">3.0.0</SD>
+                </SDG>
+                <SDG>
+                  <SDG-CAPTION ID="EMEM_M.SES_M.SDGC_VW80126">
+                    <SHORT-NAME>SDGC_VW80126</SHORT-NAME>
+                    <LONG-NAME>VW 80126</LONG-NAME>
+                  </SDG-CAPTION>
+                  <SD SI="VW80126-VERSION">2.0.0</SD>
+                </SDG>
+              </SDGS>
+            </SESSION>
+          </SESSIONS>
+          <DATABLOCKS>
+            <DATABLOCK ID="EMEM_M.DB_01FLASHDATA" TYPE="FLASH_DATA">
+              <SHORT-NAME>DB_01FLASHDATA</SHORT-NAME>
+              <FLASHDATA-REF ID-REF="EMEM_M.FD_01FLASHDATA"/>
+              <SEGMENTS>
+                <SEGMENT ID="EMEM_M.DB_01FLASHDATA.SEG">
+                  <SHORT-NAME>SEG_01FLASHDATA01</SHORT-NAME>
+                  <SOURCE-START-ADDRESS>01</SOURCE-START-ADDRESS>
+                  <COMPRESSED-SIZE>4</COMPRESSED-SIZE>
+                  <UNCOMPRESSED-SIZE>1048320</UNCOMPRESSED-SIZE>
+                </SEGMENT>
+              </SEGMENTS>
+              <SDGS>
+                <SDG>
+                  <SDG-CAPTION ID="EMEM_M.DB_01FLASHDATA.SDGC_LOGICBLOCKINDEXDB01">
+                    <SHORT-NAME>SDGC_LOGICBLOCKINDEXDB01</SHORT-NAME>
+                    <LONG-NAME>LOGICAL BLOCK INDEX DB 01</LONG-NAME>
+                  </SDG-CAPTION>
+                  <SD SI="LOGICAL-BLOCK-INDEX">01</SD>
+                </SDG>
+              </SDGS>
+            </DATABLOCK>
+          </DATABLOCKS>
+          <FLASHDATAS>
+            <FLASHDATA ID="EMEM_M.FD_01FLASHDATA" xsi:type="INTERN-FLASHDATA">
+              <SHORT-NAME>FD_01FLASHDATA</SHORT-NAME>
+              <DATAFORMAT SELECTION="BINARY"/>
+              <ENCRYPT-COMPRESS-METHOD TYPE="A_BYTEFIELD">AA</ENCRYPT-COMPRESS-METHOD>
+              <DATA>DEADBEEF</DATA>
+            </FLASHDATA>
+          </FLASHDATAS>
+        </MEM>
+      </ECU-MEM>
+    </ECU-MEMS>
+    <ECU-MEM-CONNECTORS>
+      <ECU-MEM-CONNECTOR ID="EMC_M">
+        <SHORT-NAME>EMC_M</SHORT-NAME>
+        <ECU-MEM-REF ID-REF="EMEM_M"/>
+      </ECU-MEM-CONNECTOR>
+    </ECU-MEM-CONNECTORS>
+  </FLASH>
+</ODX>

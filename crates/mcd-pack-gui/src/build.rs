@@ -24,8 +24,15 @@ pub struct BuildOptions {
 #[derive(Debug, Clone)]
 pub enum JobMsg {
     Log(String),
-    Progress { label: String, done: u64, total: u64 },
-    Done { ok: bool, summary: String },
+    Progress {
+        label: String,
+        done: u64,
+        total: u64,
+    },
+    Done {
+        ok: bool,
+        summary: String,
+    },
 }
 
 /// Spawn the worker thread and return a stream that yields its [`JobMsg`]s.

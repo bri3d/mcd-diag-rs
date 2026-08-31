@@ -84,7 +84,10 @@ pub fn list_pane<'a>(
             ]
             .spacing(0)
             .into(),
-            _ => text(e.label).size(13).wrapping(text::Wrapping::WordOrGlyph).into(),
+            _ => text(e.label)
+                .size(13)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .into(),
         };
         let row_btn = button(label_body).width(Length::Fill).on_press(e.select);
         let mut r = row![hover_hint(row_btn, e.hint)]
@@ -102,7 +105,10 @@ pub fn list_pane<'a>(
     if shown == 0 {
         col = col.push(text(empty.to_string()).size(12));
     }
-    scrollable(col).width(Length::Fill).height(Length::Fill).into()
+    scrollable(col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 /// Filter row + draggable list/detail `pane_grid`. The `build_*` closures are
@@ -145,11 +151,13 @@ pub fn value_input_rows(
         let current = inputs.get(&idx).cloned().unwrap_or_default();
         let widget: Element<'static, Message> = match kind {
             ValueInput::Choice(options) => {
-                pick_list(options, inputs.get(&idx).cloned(), move |v| on_change(idx, v))
-                    .placeholder("(choose a value)")
-                    .text_size(13)
-                    .width(Length::Fixed(280.0))
-                    .into()
+                pick_list(options, inputs.get(&idx).cloned(), move |v| {
+                    on_change(idx, v)
+                })
+                .placeholder("(choose a value)")
+                .text_size(13)
+                .width(Length::Fixed(280.0))
+                .into()
             }
             ValueInput::Number { unit } => {
                 let field = text_input("number", &current)

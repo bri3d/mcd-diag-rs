@@ -28,7 +28,14 @@ pub struct ResolvedService {
 pub fn resolve_services(project: &Project, layer: &Value, pool_id: &str) -> Vec<ResolvedService> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    collect(project, layer, pool_id, &mut out, &mut seen, &mut BTreeSet::new());
+    collect(
+        project,
+        layer,
+        pool_id,
+        &mut out,
+        &mut seen,
+        &mut BTreeSet::new(),
+    );
     out
 }
 
@@ -44,7 +51,9 @@ fn collect(
         return; // cycle guard
     }
     for entry in list(layer, "diag_com_refs") {
-        let Some(name) = field(entry, "map_key").and_then(Value::as_str) else { continue };
+        let Some(name) = field(entry, "map_key").and_then(Value::as_str) else {
+            continue;
+        };
         let Some(reference) = field(entry, "reference").and_then(|r| field(r, "attrib_obj_ref"))
         else {
             continue;
@@ -59,8 +68,12 @@ fn collect(
         }
     }
     for parent in list(layer, "parent_layers_vector") {
-        let Some(parent_id) = parent.as_str() else { continue };
-        let Ok(parent_layer) = project.load_object_by_id(parent_id, LAYER_DATA) else { continue };
+        let Some(parent_id) = parent.as_str() else {
+            continue;
+        };
+        let Ok(parent_layer) = project.load_object_by_id(parent_id, LAYER_DATA) else {
+            continue;
+        };
         // Resolved in isolation: blocking applies to everything the parent
         // inherits, not only to what it declares itself.
         let mut inherited = Vec::new();
@@ -98,7 +111,10 @@ fn not_inherited(layer: &Value, parent_id: &str) -> BTreeSet<String> {
 
 /// The semantic tag, first entry of the `attrib_obj_ref` string list.
 fn semantic_of(reference: &Value) -> Option<String> {
-    list(reference, "strings").first()?.as_str().map(str::to_string)
+    list(reference, "strings")
+        .first()?
+        .as_str()
+        .map(str::to_string)
 }
 
 fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
