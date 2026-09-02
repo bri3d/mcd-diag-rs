@@ -28,51 +28,64 @@ pub fn view(state: &State) -> Element<'_, Message> {
     } else {
         status_text.into()
     };
-    let status_bar = row![
+    let mut status_bar = row![
         status_elem,
         space::horizontal(),
-        checkbox(crate::trace::enabled())
-            .label("Protocol log")
+        checkbox(state.show_log)
+            .label("Log")
             .size(15)
             .text_size(12)
-            .on_toggle(Message::TraceToggled),
-        button("Clear log").on_press(Message::ClearLog),
+            .on_toggle(Message::ShowLogToggled),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
-
-    // Anchored to the bottom so the newest line stays visible; scroll up for
-    // history (`State::push_log` caps the buffer). Monospaced for the hex.
-    let log_view = scrollable(
-        column(
-            state
-                .log
-                .iter()
-                .map(|l| text(l).size(12).font(iced::Font::MONOSPACE).into())
-                .collect::<Vec<_>>(),
-        )
-        .spacing(2),
-    )
-    .anchor_bottom()
-    .auto_scroll(true)
-    .height(Length::Fixed(120.0));
+    // The trace switch and the clear button only act on the pane, so they show
+    // with it.
+    if state.show_log {
+        status_bar = status_bar
+            .push(
+                checkbox(crate::trace::enabled())
+                    .label("Protocol log")
+                    .size(15)
+                    .text_size(12)
+                    .on_toggle(Message::TraceToggled),
+            )
+            .push(button("Clear log").on_press(Message::ClearLog));
+    }
 
     // The body is the one element that gives: it takes what is left after the
     // status bar and the log pane, so the log is on screen at any window size.
-    container(
-        column![
-            header,
-            rule::horizontal(1),
-            container(body).height(Length::Fill),
-            rule::horizontal(1),
-            status_bar,
-            log_view,
-        ]
-        .spacing(10)
-        .padding(10),
-    )
-    .height(Length::Fill)
-    .into()
+    let mut shell = column![
+        header,
+        rule::horizontal(1),
+        container(body).height(Length::Fill),
+        rule::horizontal(1),
+        status_bar,
+    ]
+    .spacing(10)
+    .padding(10);
+
+    if state.show_log {
+        // Anchored to the bottom so the newest line stays visible; scroll up for
+        // history (`State::push_log` caps the buffer). Monospaced for the hex.
+        shell = shell.push(
+            scrollable(
+                column(
+                    state
+                        .log
+                        .iter()
+                        .map(|l| text(l).size(12).font(iced::Font::MONOSPACE).into())
+                        .collect::<Vec<_>>(),
+                )
+                .spacing(2),
+            )
+            .anchor_bottom()
+            .auto_scroll(true)
+            .height(Length::Fixed(120.0)),
+        );
+    }
+
+    container(shell).height(Length::Fill).into()
 }
 
 // ─── Setup panel ────────────────────────────────────────────────────────────

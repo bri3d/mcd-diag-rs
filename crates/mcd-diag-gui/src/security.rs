@@ -75,7 +75,7 @@ pub fn login(state: &mut State) -> Task<Message> {
         state.log("Security login blocked: not connected");
         return Task::none();
     };
-    state.status = Status::LoggingIn;
+    state.status = Status::LOGGING_IN;
     state.log(format!(
         "Security login — requestSeed 0x27 {SEED_LEVEL:02X}, sendKey for code {code}…"
     ));

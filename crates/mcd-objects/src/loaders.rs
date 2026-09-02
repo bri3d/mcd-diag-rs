@@ -28,56 +28,23 @@ fn present(v: &Value) -> bool {
 
 // ─────────────────────────── structural collections ──────────────────────────
 
-fn collection_u32(s: &mut DbStream) -> Result<Value> {
+/// A `u32`-counted list of optional nested objects. Several tags share it —
+/// the catalog in `dispatch` names each one.
+pub fn collection_u32(s: &mut DbStream) -> Result<Value> {
     let count = s.numeric(4, false)?;
-    let mut list = Vec::new();
-    for _ in 0..count {
-        list.push(opt(s)?);
-    }
-    Ok(Value::List(list))
+    (0..count)
+        .map(|_| opt(s))
+        .collect::<Result<Vec<_>>>()
+        .map(Value::List)
 }
 
-fn collection_u16(s: &mut DbStream) -> Result<Value> {
+/// A `u16`-counted list of optional nested objects.
+pub fn collection_u16(s: &mut DbStream) -> Result<Value> {
     let count = s.numeric(2, false)?;
-    let mut list = Vec::new();
-    for _ in 0..count {
-        list.push(opt(s)?);
-    }
-    Ok(Value::List(list))
-}
-
-pub fn db_cases(s: &mut DbStream) -> Result<Value> {
-    collection_u32(s)
-}
-pub fn db_compu_scales(s: &mut DbStream) -> Result<Value> {
-    collection_u32(s)
-}
-pub fn mcd_db_code_informations(s: &mut DbStream) -> Result<Value> {
-    collection_u32(s)
-}
-pub fn mcd_db_matching_parameters(s: &mut DbStream) -> Result<Value> {
-    collection_u32(s)
-}
-pub fn mcd_db_matching_patterns(s: &mut DbStream) -> Result<Value> {
-    collection_u32(s)
-}
-pub fn mcd_scale_constraints(s: &mut DbStream) -> Result<Value> {
-    collection_u32(s)
-}
-pub fn mcd_db_parameters(s: &mut DbStream) -> Result<Value> {
-    collection_u16(s)
-}
-pub fn mcd_db_request_parameters(s: &mut DbStream) -> Result<Value> {
-    mcd_db_parameters(s)
-}
-pub fn mcd_db_response_parameters(s: &mut DbStream) -> Result<Value> {
-    collection_u16(s)
-}
-pub fn mcd_db_vehicle_connectors(s: &mut DbStream) -> Result<Value> {
-    collection_u16(s)
-}
-pub fn mcd_db_vehicle_connector_pins(s: &mut DbStream) -> Result<Value> {
-    collection_u16(s)
+    (0..count)
+        .map(|_| opt(s))
+        .collect::<Result<Vec<_>>>()
+        .map(Value::List)
 }
 
 // ──────────────────────────────── CASE / SWITCH ──────────────────────────────

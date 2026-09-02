@@ -383,6 +383,13 @@ fn extract_one_job(
     let mut files: Vec<(String, String)> = Vec::with_capacity(produced.len());
     for (dir, file) in &produced {
         let rel = format!("{dir}/{plat}/{}/{}.json", job.bv_name, file.name);
+        // The builders emit JSON by hand; this is what holds them to the
+        // shared schema `mcd-db` reads back. Report and skip — a section that
+        // does not match must not reach the tree.
+        if let Err(e) = verify_schema(dir, &file.name, &file.content) {
+            errors.push(format!("{rel}: {e}"));
+            continue;
+        }
         let abs = out.join(&rel);
         if let Some(parent) = abs.parent() {
             if let Err(e) = fs::create_dir_all(parent) {
@@ -413,6 +420,19 @@ fn extract_one_job(
         files,
         errors,
     }
+}
+
+/// Deserialise a built section file into the `mcd-schema` type `mcd-db` will
+/// read it back as. Sections with no schema type (nothing today) pass.
+fn verify_schema(section: &str, stem: &str, value: &serde_json::Value) -> Result<(), String> {
+    macro_rules! check {
+        ($t:ty) => {
+            <$t as serde::Deserialize>::deserialize(value)
+                .map(|_| ())
+                .map_err(|e| format!("does not match its {} schema: {e}", stringify!($t)))
+        };
+    }
+    mcd_schema::dispatch_section!(section, stem, check, Ok(()))
 }
 
 fn write_routing(

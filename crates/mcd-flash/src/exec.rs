@@ -92,6 +92,7 @@ pub enum Progress {
 pub type FingerprintAttempt = Vec<(u16, Vec<u8>)>;
 
 /// How to run a plan.
+#[derive(Debug, Clone)]
 pub struct ExecOptions {
     /// `SecurityAccess` requestSeed level. sendKey uses `level + 1`.
     pub security_level: u8,

@@ -17,7 +17,7 @@ use iced::{Alignment, Element, Length, Task};
 use mcd_db::installation::{self, InstallationRow, LIST_DIDS};
 
 use crate::message::Message;
-use crate::state::{State, Status};
+use crate::state::{Catalog, State, Status};
 use crate::widgets::{filter_bar, hover_hint};
 
 /// Columns of the joined table, left to right. `PRESENT` and `SPECIFIED` lead
@@ -92,8 +92,8 @@ pub fn view(state: &State) -> Element<'_, Message> {
         controls,
         filter_bar(
             "node number, module name or base variant",
-            &state.install_filter,
-            Message::InstallFilterChanged,
+            Catalog::Installation,
+            state,
         ),
         rule::horizontal(1),
         body,
@@ -106,7 +106,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
 /// than the shared list/detail split: every cell is one short phrase, so the
 /// whole car fits on screen and there is no detail worth a second pane.
 fn table_view(state: &State) -> Element<'_, Message> {
-    let filter = state.install_filter.to_lowercase();
+    let filter = state.installation.filter.to_lowercase();
     let busy = state.status.is_busy();
 
     let mut col = Column::new().spacing(2).push(header_row());
@@ -241,7 +241,7 @@ pub fn read_list(state: &mut State) -> Task<Message> {
         Some(c) => c.columns.iter().map(|c| c.did).collect(),
         None => LIST_DIDS.to_vec(),
     };
-    state.status = Status::ReadingInstallationList;
+    state.status = Status::READING_INSTALLATION_LIST;
     state.log(format!(
         "Reading installation list ({} tables)…",
         dids.len()

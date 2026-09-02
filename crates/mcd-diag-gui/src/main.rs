@@ -22,7 +22,6 @@ mod tabs;
 mod trace;
 mod transport;
 mod update;
-mod util;
 mod view;
 mod widgets;
 

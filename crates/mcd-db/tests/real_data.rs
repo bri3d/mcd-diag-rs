@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use mcd_db::codec::{decode_did, DecodedValue};
-use mcd_db::index::{BaseVariantIndex, McdIndex};
+use mcd_db::index::{BaseVariantIndex, McdIndex, Section};
 use mcd_db::patterns::{match_variant, parse_pattern};
 use mcd_db::routing::RoutingCache;
 
@@ -265,7 +265,7 @@ fn full_tree_loads() {
             }
             // Patterns: `load_patterns` swallows errors, so parse each file
             // directly to surface any deserialization failure.
-            if let Some(dir) = &bv.patterns_dir {
+            if let Some(dir) = bv.section_dir(Section::Patterns) {
                 let (names, _) = idx.source.list(dir);
                 for name in names {
                     if !name.starts_with("PAT_")

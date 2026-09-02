@@ -147,12 +147,61 @@ pub enum RecordKind {
 }
 
 impl RecordKind {
+    pub fn catalog(self) -> Catalog {
+        match self {
+            Self::Adapt => Catalog::Adapts,
+            Self::Coding => Catalog::Coding,
+        }
+    }
+
     /// Human label for log lines and headings.
     pub fn label(self) -> &'static str {
         match self {
             Self::Adapt => "Adaptation",
             Self::Coding => "Coding",
         }
+    }
+}
+
+// ─── Browsable catalogs ─────────────────────────────────────────────────────
+
+/// Which browsable catalog a shared list/detail message acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Catalog {
+    Dids,
+    Adapts,
+    Coding,
+    BasicSettings,
+    OutputTests,
+    /// One table, not a list/detail pair — only [`ListTab::filter`] applies.
+    Installation,
+}
+
+/// The list/detail state every browsable catalog keeps.
+#[derive(Default)]
+pub struct ListTab {
+    /// Substring the list is filtered by.
+    pub filter: String,
+    /// Identifier of the selected entry — a DID, RID or IO-control id.
+    pub selected: Option<u32>,
+    /// Rows decoded from the last read.
+    pub decode: Vec<mcd_db::codec::DecodedRow>,
+    /// Raw payload of the last read, as received.
+    pub decode_raw: Option<Vec<u8>>,
+    /// Edited values for the selection's editable parameters, keyed by
+    /// parameter index within its structure.
+    pub inputs: BTreeMap<usize, String>,
+}
+
+impl ListTab {
+    /// Point the tab at a new entry, dropping everything read or typed for
+    /// the previous one — inputs are keyed by parameter index, so they mean
+    /// nothing against a different structure.
+    pub fn select(&mut self, id: u32) {
+        self.selected = Some(id);
+        self.decode.clear();
+        self.decode_raw = None;
+        self.inputs.clear();
     }
 }
 
@@ -322,6 +371,9 @@ pub struct State {
     // Running operation
     pub status: Status,
     pub log: Vec<String>,
+    /// Whether the log pane is on screen. Off by default — the lines are still
+    /// collected, so showing it reveals the history rather than starting fresh.
+    pub show_log: bool,
 
     // Session data
     pub session: EcuSession,
@@ -330,30 +382,14 @@ pub struct State {
     /// Drag-resizable list/detail split shared by every list/detail tab.
     pub split: SplitPanes,
 
-    // Active DID single-read result
-    pub selected_did: Option<u16>,
-    pub did_decode: Vec<mcd_db::codec::DecodedRow>,
-    pub did_decode_raw: Option<Vec<u8>>,
+    // Browsable catalogs — one `ListTab` each; see [`State::catalog`].
+    pub dids: ListTab,
+    pub adapts: ListTab,
+    pub coding: ListTab,
+    pub basic_settings: ListTab,
+    pub output_tests: ListTab,
+    pub installation: ListTab,
 
-    // DID list filter
-    pub did_filter: String,
-
-    // Adaptations
-    pub adapt_filter: String,
-    pub selected_adapt: Option<u32>,
-    pub adapt_decode: Vec<mcd_db::codec::DecodedRow>,
-    pub adapt_decode_raw: Option<Vec<u8>>,
-    /// Edited values for the selected adaptation's `VALUE` parameters, keyed
-    /// by parameter index. Pre-filled from the last read.
-    pub adapt_inputs: BTreeMap<usize, String>,
-
-    // Coding
-    pub coding_filter: String,
-    pub selected_coding: Option<u32>,
-    pub coding_decode: Vec<mcd_db::codec::DecodedRow>,
-    pub coding_decode_raw: Option<Vec<u8>>,
-    /// Edited values for the selected coding record — see `adapt_inputs`.
-    pub coding_inputs: BTreeMap<usize, String>,
     /// Hex repair-shop / workshop code written to DID 0xF198 before a coding
     /// write. Empty = skip the fingerprint write.
     pub workshop_code: String,
@@ -376,32 +412,13 @@ pub struct State {
     /// Status filter applied to the DTC list view.
     pub dtc_filter: DtcFilter,
 
-    // Basic Settings
-    pub bs_filter: String,
-    pub selected_routine: Option<u32>,
     /// Most recently observed live status of the selected routine.
     pub routine_run_state: RoutineRunState,
-    /// Decoded rows from the routine's most recent result payload.
-    pub routine_decode: Vec<mcd_db::codec::DecodedRow>,
-    pub routine_decode_raw: Option<Vec<u8>>,
     /// When `Some`, the GUI is actively polling this RID at 200 ms.
     pub polling_rid: Option<u32>,
-    /// User-entered inputs for the selected routine's `VALUE` request
-    /// parameters, keyed by parameter index. Cleared on a new selection.
-    pub routine_inputs: BTreeMap<usize, String>,
 
-    // Output Tests
-    pub ot_filter: String,
-    /// IO-Control identifier of the selected output test.
-    pub selected_test: Option<u32>,
-    /// User-entered inputs for the selected test's IO-control-data
-    /// parameters, keyed by parameter index. Seeded from the database
-    /// defaults on selection (see `encode::prefill_defaults`).
-    pub ot_inputs: BTreeMap<usize, String>,
     /// Live lifecycle of the selected output test.
     pub ot_run_state: OutputTestRunState,
-    /// Raw bytes of the most recent UDS 0x2F positive-response echo.
-    pub ot_response_raw: Option<Vec<u8>>,
 
     // Installation list
     /// Raw `0x22` payloads from the last read, keyed by DID.
@@ -410,8 +427,6 @@ pub struct State {
     pub install_rows: Vec<InstallationRow>,
     /// Show every node the database knows, not just the installed ones.
     pub install_show_all: bool,
-    /// Substring filter over node name / number / base variant.
-    pub install_filter: String,
 
     // Flash
     /// Path of the picked FRF / ODX.
@@ -442,33 +457,26 @@ pub struct FlashCandidate {
     pub plan: FlashPlan,
 }
 
-/// The parts of [`ExecOptions`] the Flash tab exposes.
+/// The Flash tab's editable view of [`ExecOptions`].
 ///
-/// The transfer-size ceiling is left at the executor's default — it is
-/// negotiated down from `RequestDownload`'s answer anyway.
+/// The executor options are held as-is rather than mirrored field by field;
+/// only the SecurityAccess level needs a separate home, because the tab shows
+/// it as typed hex and must keep an unparseable entry to complain about. The
+/// transfer-size ceiling is left at the executor's default — it is negotiated
+/// down from `RequestDownload`'s answer anyway.
 #[derive(Debug, Clone)]
 pub struct FlashOptions {
-    pub check_idents: bool,
-    pub check_preconditions: bool,
-    pub check_dependencies: bool,
-    pub quiet_the_bus: bool,
-    pub clear_emission_dtcs: bool,
-    pub reset_after: bool,
+    pub exec: ExecOptions,
     /// `SecurityAccess` requestSeed level, as typed, in hex.
     pub security_level: String,
 }
 
 impl Default for FlashOptions {
     fn default() -> Self {
-        let defaults = ExecOptions::default();
+        let exec = ExecOptions::default();
         Self {
-            check_idents: defaults.check_idents,
-            check_preconditions: defaults.check_preconditions,
-            check_dependencies: defaults.check_dependencies,
-            quiet_the_bus: defaults.quiet_the_bus,
-            clear_emission_dtcs: defaults.clear_emission_dtcs,
-            reset_after: defaults.reset_after,
-            security_level: format!("{:02X}", defaults.security_level),
+            security_level: format!("{:02X}", exec.security_level),
+            exec,
         }
     }
 }
@@ -483,23 +491,20 @@ impl FlashOptions {
     /// to the default; the view refuses the flash in that case, so this only
     /// keeps the request preview honest.
     pub fn to_exec(&self) -> ExecOptions {
-        let defaults = ExecOptions::default();
         ExecOptions {
             security_level: self
                 .parsed_security_level()
-                .unwrap_or(defaults.security_level),
-            check_idents: self.check_idents,
-            check_preconditions: self.check_preconditions,
-            check_dependencies: self.check_dependencies,
-            quiet_the_bus: self.quiet_the_bus,
-            clear_emission_dtcs: self.clear_emission_dtcs,
-            reset_after: self.reset_after,
-            ..defaults
+                .unwrap_or(self.exec.security_level),
+            ..self.exec.clone()
         }
     }
 }
 
-/// Which of the executor's safety gates a checkbox toggles.
+/// One of the executor's safety gates, as a checkbox on the Flash tab.
+///
+/// Each variant names its label and the [`ExecOptions`] flag it drives, so
+/// adding a gate is one variant plus two match arms — the tab renders
+/// [`ALL`](FlashGate::ALL) and the reducer writes through [`flag_mut`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlashGate {
     /// Read each `EXPECTED-IDENT` off the ECU and refuse a mismatch.
@@ -516,6 +521,54 @@ pub enum FlashGate {
     ClearEmissionDtcs,
     /// `ECUReset` hardReset once the blocks are written and checked.
     ResetAfter,
+}
+
+impl FlashGate {
+    pub const ALL: [Self; 6] = [
+        Self::Idents,
+        Self::Preconditions,
+        Self::Dependencies,
+        Self::QuietTheBus,
+        Self::ClearEmissionDtcs,
+        Self::ResetAfter,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Idents => "Check EXPECTED-IDENTs before programming",
+            Self::Preconditions => "Run checkProgrammingPreconditions",
+            Self::Dependencies => "Run checkProgrammingDependencies",
+            Self::QuietTheBus => {
+                "Quiet the bus while programming (ControlDTCSetting / CommunicationControl)"
+            }
+            Self::ClearEmissionDtcs => {
+                "Clear emission DTCs (OBD $04) if the readiness code blocks programming"
+            }
+            Self::ResetAfter => "Reset the module when the flash finishes",
+        }
+    }
+
+    pub fn flag(self, o: &ExecOptions) -> bool {
+        match self {
+            Self::Idents => o.check_idents,
+            Self::Preconditions => o.check_preconditions,
+            Self::Dependencies => o.check_dependencies,
+            Self::QuietTheBus => o.quiet_the_bus,
+            Self::ClearEmissionDtcs => o.clear_emission_dtcs,
+            Self::ResetAfter => o.reset_after,
+        }
+    }
+
+    pub fn flag_mut(self, o: &mut ExecOptions) -> &mut bool {
+        match self {
+            Self::Idents => &mut o.check_idents,
+            Self::Preconditions => &mut o.check_preconditions,
+            Self::Dependencies => &mut o.check_dependencies,
+            Self::QuietTheBus => &mut o.quiet_the_bus,
+            Self::ClearEmissionDtcs => &mut o.clear_emission_dtcs,
+            Self::ResetAfter => &mut o.reset_after,
+        }
+    }
 }
 
 /// Lifecycle of a flash run in the GUI.
@@ -764,7 +817,7 @@ impl State {
 
     pub fn selected_routine_def(&self) -> Option<&mcd_db::basic_settings::Routine> {
         let bs = self.session.basic_settings.as_ref()?;
-        let rid = self.selected_routine?;
+        let rid = self.basic_settings.selected?;
         bs.routines.iter().find(|r| r.rid == rid)
     }
 
@@ -775,61 +828,45 @@ impl State {
 
     pub fn selected_test_def(&self) -> Option<&mcd_db::output_tests::OutputTest> {
         let ot = self.session.output_tests.as_ref()?;
-        let did = self.selected_test?;
+        let did = self.output_tests.selected?;
         ot.tests.iter().find(|t| t.did == did)
     }
 
-    /// Edited inputs for the given record catalog.
-    pub fn record_inputs(&self, kind: RecordKind) -> &BTreeMap<usize, String> {
-        match kind {
-            RecordKind::Adapt => &self.adapt_inputs,
-            RecordKind::Coding => &self.coding_inputs,
+    /// The list/detail state of one catalog.
+    pub fn catalog(&self, which: Catalog) -> &ListTab {
+        match which {
+            Catalog::Dids => &self.dids,
+            Catalog::Adapts => &self.adapts,
+            Catalog::Coding => &self.coding,
+            Catalog::BasicSettings => &self.basic_settings,
+            Catalog::OutputTests => &self.output_tests,
+            Catalog::Installation => &self.installation,
         }
     }
 
-    pub fn record_inputs_mut(&mut self, kind: RecordKind) -> &mut BTreeMap<usize, String> {
-        match kind {
-            RecordKind::Adapt => &mut self.adapt_inputs,
-            RecordKind::Coding => &mut self.coding_inputs,
+    pub fn catalog_mut(&mut self, which: Catalog) -> &mut ListTab {
+        match which {
+            Catalog::Dids => &mut self.dids,
+            Catalog::Adapts => &mut self.adapts,
+            Catalog::Coding => &mut self.coding,
+            Catalog::BasicSettings => &mut self.basic_settings,
+            Catalog::OutputTests => &mut self.output_tests,
+            Catalog::Installation => &mut self.installation,
         }
     }
 
-    /// The DID currently selected in the given record catalog.
-    pub fn selected_record_did(&self, kind: RecordKind) -> Option<u32> {
-        match kind {
-            RecordKind::Adapt => self.selected_adapt,
-            RecordKind::Coding => self.selected_coding,
-        }
-    }
-
-    /// Look up a record definition by DID in the given catalog.
-    pub fn record_def(&self, kind: RecordKind, did: u32) -> Option<&DidDef> {
+    /// The record definitions of one record catalog, if loaded.
+    pub fn records(&self, kind: RecordKind) -> Option<&[DidDef]> {
         let records = match kind {
             RecordKind::Adapt => self.session.adapts.as_ref()?,
             RecordKind::Coding => self.session.coding.as_ref()?,
         };
-        records.iter().find(|d| d.did == did)
+        Some(records.as_slice())
     }
 
-    /// Mutable access to the per-kind decode + input state, for the shared
-    /// read handler. Returns `None` when the catalog isn't loaded.
-    pub fn record_view_mut(&mut self, kind: RecordKind) -> RecordViewMut<'_> {
-        match kind {
-            RecordKind::Adapt => RecordViewMut {
-                catalog: self.session.adapts.as_ref().map(|v| v.as_slice()),
-                selected: &mut self.selected_adapt,
-                decode: &mut self.adapt_decode,
-                decode_raw: &mut self.adapt_decode_raw,
-                inputs: &mut self.adapt_inputs,
-            },
-            RecordKind::Coding => RecordViewMut {
-                catalog: self.session.coding.as_ref().map(|v| v.as_slice()),
-                selected: &mut self.selected_coding,
-                decode: &mut self.coding_decode,
-                decode_raw: &mut self.coding_decode_raw,
-                inputs: &mut self.coding_inputs,
-            },
-        }
+    /// Look up a record definition by DID in the given catalog.
+    pub fn record_def(&self, kind: RecordKind, did: u32) -> Option<&DidDef> {
+        self.records(kind)?.iter().find(|d| d.did == did)
     }
 
     /// Whether a tab has anything to show for the connected ECU. The
@@ -877,69 +914,44 @@ impl State {
     }
 }
 
-/// Bundle of mutable refs to the per-kind record state for [`State::record_view_mut`].
-pub struct RecordViewMut<'a> {
-    pub catalog: Option<&'a [DidDef]>,
-    pub selected: &'a mut Option<u32>,
-    pub decode: &'a mut Vec<mcd_db::codec::DecodedRow>,
-    pub decode_raw: &'a mut Option<Vec<u8>>,
-    pub inputs: &'a mut BTreeMap<usize, String>,
-}
-
+/// What the status bar shows, and whether a UDS operation is on the wire.
+///
+/// Every in-flight operation is one `Busy` carrying its own label, so
+/// [`is_busy`](Status::is_busy) cannot fall out of step with the variant list
+/// — adding an operation is one associated constant below.
 #[derive(Debug, Default, Clone)]
 pub enum Status {
     #[default]
     Idle,
-    Connecting,
     Connected,
-    ReadingDid,
-    ReadingDtcs,
-    ClearingDtcs,
-    ReadingAdapt,
-    ReadingCoding,
-    ReadingFreezeFrame,
-    ReadingInstallationList,
-    WritingRecord,
-    LoggingIn,
-    Flashing,
+    Busy(&'static str),
     Error(String),
 }
 
 impl Status {
+    pub const CONNECTING: Status = Status::Busy("Connecting…");
+    pub const READING_DID: Status = Status::Busy("Reading DID…");
+    pub const READING_DTCS: Status = Status::Busy("Reading DTCs…");
+    pub const CLEARING_DTCS: Status = Status::Busy("Clearing DTCs…");
+    pub const READING_ADAPT: Status = Status::Busy("Reading Adaptation…");
+    pub const READING_CODING: Status = Status::Busy("Reading Coding…");
+    pub const READING_FREEZE_FRAME: Status = Status::Busy("Reading Freeze Frame…");
+    pub const READING_INSTALLATION_LIST: Status = Status::Busy("Reading installation list…");
+    pub const WRITING_RECORD: Status = Status::Busy("Writing…");
+    pub const LOGGING_IN: Status = Status::Busy("Security login…");
+    pub const FLASHING: Status = Status::Busy("Flashing…");
+
     /// Whether a UDS operation is in flight — gates action buttons so the
-    /// user can't queue a second request while one is on the wire.
+    /// user cannot queue a second request while one is on the wire.
     pub fn is_busy(&self) -> bool {
-        matches!(
-            self,
-            Status::Connecting
-                | Status::ReadingDid
-                | Status::ReadingDtcs
-                | Status::ClearingDtcs
-                | Status::ReadingAdapt
-                | Status::ReadingCoding
-                | Status::ReadingFreezeFrame
-                | Status::ReadingInstallationList
-                | Status::WritingRecord
-                | Status::LoggingIn
-                | Status::Flashing
-        )
+        matches!(self, Status::Busy(_))
     }
 
     pub fn label(&self) -> String {
         match self {
             Status::Idle => "Idle".into(),
-            Status::Connecting => "Connecting…".into(),
             Status::Connected => "Connected".into(),
-            Status::ReadingDid => "Reading DID…".into(),
-            Status::ReadingDtcs => "Reading DTCs…".into(),
-            Status::ClearingDtcs => "Clearing DTCs…".into(),
-            Status::ReadingAdapt => "Reading Adaptation…".into(),
-            Status::ReadingCoding => "Reading Coding…".into(),
-            Status::ReadingFreezeFrame => "Reading Freeze Frame…".into(),
-            Status::ReadingInstallationList => "Reading installation list…".into(),
-            Status::WritingRecord => "Writing…".into(),
-            Status::LoggingIn => "Security login…".into(),
-            Status::Flashing => "Flashing…".into(),
+            Status::Busy(what) => (*what).to_string(),
             Status::Error(e) => format!("Error: {e}"),
         }
     }

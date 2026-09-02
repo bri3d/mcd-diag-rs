@@ -14,19 +14,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::model::{Dop, LeafDop, Parameter, Structure};
-
-// ─── Parameter-kind normalisation ───────────────────────────────────────────
-
-/// A parameter's `parameter_type` with `_`/`-` separators normalised to `-`.
-///
-/// The extractor spells these hyphenated (`PHYS-CONST`, `CODED-CONST`);
-/// normalising here keeps the encoder tolerant of any stray underscore form.
-/// The MCD type enum never uses a meaningful underscore, so the substitution
-/// is always safe.
-fn param_kind(p: &Parameter) -> Option<String> {
-    p.parameter_type.as_deref().map(|s| s.replace('_', "-"))
-}
+use crate::model::{Dop, LeafDop, ParamKind, Parameter, Structure};
+use crate::scalar;
 
 // ─── Option-record encoding ─────────────────────────────────────────────────
 
@@ -52,21 +41,12 @@ pub fn encode_option_record(
     // `length_key_short_name`, not entered by the user. See the second pass
     // below.
     for p in &structure.parameters {
-        match param_kind(p).as_deref() {
-            Some("CODED-CONST") | Some("RESERVED") | Some("VALUE") | Some("PHYS-CONST")
-            | Some("LENGTH-KEY") => {}
-            Some(other) => {
-                return Err(format!(
-                    "parameter '{}' has unsupported type {other}",
-                    p.display_name().unwrap_or("?")
-                ))
-            }
-            None => {
-                return Err(format!(
-                    "parameter '{}' has no parameter_type",
-                    p.display_name().unwrap_or("?")
-                ))
-            }
+        if p.kind() == ParamKind::Other {
+            return Err(format!(
+                "parameter '{}' has unsupported type {}",
+                p.display_name().unwrap_or("?"),
+                p.parameter_type.as_deref().unwrap_or("<none>")
+            ));
         }
     }
     // Compute required buffer size — explicit byte_size if available, else
@@ -74,9 +54,7 @@ pub fn encode_option_record(
     // variable-length VALUE parameter grows the buffer as it is encoded.
     let mut size = structure.byte_size.unwrap_or(0) as usize;
     for p in &structure.parameters {
-        if let Some(end) = parameter_end_byte(p) {
-            size = size.max(end);
-        }
+        size = size.max(scalar::leaf_end(p).unwrap_or(0));
     }
     let mut buf = vec![0u8; size];
     // PARAM-LENGTH-INFO-TYPE VALUEs are placed sequentially after the static
@@ -89,32 +67,32 @@ pub fn encode_option_record(
     let has_length_key = structure
         .parameters
         .iter()
-        .any(|p| param_kind(p).as_deref() == Some("LENGTH-KEY"));
+        .any(|p| p.kind() == ParamKind::LengthKey);
 
     for (idx, p) in structure.parameters.iter().enumerate() {
-        match param_kind(p).as_deref() {
-            Some("RESERVED") => {} // already zero-padded
+        match p.kind() {
+            ParamKind::Reserved => {} // already zero-padded
             // Deferred — written in the second pass once dynamic VALUE
             // lengths are known.
-            Some("LENGTH-KEY") => {}
-            Some("CODED-CONST") => {
+            ParamKind::LengthKey => {}
+            ParamKind::CodedConst => {
                 let value = p.const_scalar().ok_or_else(|| {
                     format!(
                         "CODED-CONST '{}' has no constant value",
                         p.display_name().unwrap_or("?")
                     )
                 })?;
-                let raw = json_value_as_u64(value).ok_or_else(|| {
+                let raw = coded_from_scalar(leaf_of(p)?, value).ok_or_else(|| {
                     format!(
-                        "CODED-CONST '{}' constant is not numeric",
+                        "CODED-CONST '{}' constant is neither a number nor a known option",
                         p.display_name().unwrap_or("?")
                     )
                 })?;
-                write_param(&mut buf, p, raw)?;
+                scalar::write_param(&mut buf, p, raw)?;
             }
             // `PHYS-CONST` carries a fixed default but is user-editable in
             // Output Tests — encode identically to `VALUE`.
-            Some("VALUE") | Some("PHYS-CONST") => {
+            ParamKind::Value | ParamKind::PhysConst => {
                 if is_param_length_info(p) {
                     encode_dynamic_value(
                         &mut buf,
@@ -128,7 +106,9 @@ pub fn encode_option_record(
                     encode_value_param(&mut buf, p, idx, inputs)?;
                 }
             }
-            _ => unreachable!("eligibility loop above rejects every other type"),
+            ParamKind::MatchingRequestParam | ParamKind::Other => {
+                unreachable!("eligibility loop above rejects every other type")
+            }
         }
     }
 
@@ -138,7 +118,7 @@ pub fn encode_option_record(
     // would say.
     if has_length_key {
         for p in &structure.parameters {
-            if param_kind(p).as_deref() != Some("LENGTH-KEY") {
+            if p.kind() != ParamKind::LengthKey {
                 continue;
             }
             let short = p.short_name.as_deref().ok_or_else(|| {
@@ -148,7 +128,7 @@ pub fn encode_option_record(
                 )
             })?;
             let length = dynamic_lengths.get(short).copied().unwrap_or(0);
-            write_param(&mut buf, p, length)?;
+            scalar::write_param(&mut buf, p, length)?;
         }
     }
 
@@ -214,7 +194,7 @@ pub enum ValueInput {
 /// `CODED-CONST` / `RESERVED` / unknown parameters the encoder fills in
 /// without asking.
 pub fn value_input_for(p: &Parameter) -> Option<ValueInput> {
-    if !matches!(param_kind(p).as_deref(), Some("VALUE") | Some("PHYS-CONST")) {
+    if !p.kind().is_editable() {
         return None;
     }
     let leaf = match &p.dop {
@@ -290,12 +270,12 @@ fn encode_value_param(
                 .find(|(label, _)| label == input)
                 .map(|(_, coded)| coded)
                 .ok_or_else(|| format!("'{name}': '{input}' is not a valid option"))?;
-            write_param(buf, p, coded)
+            scalar::write_param(buf, p, coded)
         }
         ValueInput::Number { .. } => {
             let leaf = leaf_of(p)?;
             let coded = encode_number(leaf, input).map_err(|e| format!("'{name}': {e}"))?;
-            write_param(buf, p, coded)
+            scalar::write_param(buf, p, coded)
         }
         ValueInput::Hex => {
             let bytes = parse_hex(input).map_err(|e| format!("'{name}': {e}"))?;
@@ -310,20 +290,36 @@ fn encode_value_param(
     }
 }
 
-fn leaf_of(p: &Parameter) -> Result<&LeafDop, String> {
-    match &p.dop {
-        Some(Dop::Leaf(l)) => Ok(l),
-        _ => Err("parameter has no leaf DOP".into()),
+/// The coded value a database constant names.
+///
+/// A string is a TEXTTABLE *label*, not a number: `A_UNICODE2STRING`
+/// defaults read `"On"`, `"1 second"`, `"100"` — that last one names an
+/// option, it is not decimal 100. Resolve it through the table first, and
+/// only then fall back to [`scalar::json_u64`] for a genuine numeric or
+/// `bytes_hex` constant.
+pub(crate) fn coded_from_scalar(leaf: &LeafDop, value: &serde_json::Value) -> Option<u64> {
+    if let Some(label) = value.as_str() {
+        if let Some((_, coded)) = texttable_options(leaf)
+            .into_iter()
+            .find(|(option, _)| option == label)
+        {
+            return Some(coded);
+        }
     }
+    scalar::json_u64(value)
+}
+
+fn leaf_of(p: &Parameter) -> Result<&LeafDop, String> {
+    scalar::leaf_of(p).ok_or_else(|| "parameter has no leaf DOP".into())
 }
 
 /// `(label, coded value)` pairs for a `TEXTTABLE` leaf, in dump order.
 /// Scales whose coded value isn't a plain integer are skipped.
-fn texttable_options(leaf: &LeafDop) -> Vec<(String, u64)> {
+pub(crate) fn texttable_options(leaf: &LeafDop) -> Vec<(String, u64)> {
     leaf.compu_scales
         .iter()
         .filter_map(|s| {
-            let coded = json_value_as_u64(&s.lower_limit)?;
+            let coded = scalar::json_u64(&s.lower_limit)?;
             // Must match `codec`'s label exactly: the GUI seeds a dropdown
             // from a decoded read, so a label mismatch would leave the
             // pick-list with no selection.
@@ -399,75 +395,6 @@ pub fn parse_hex(s: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
-/// The exclusive end byte a fixed-width leaf parameter occupies, used to
-/// size the encode buffer.  `None` for non-leaf or variable-length fields.
-fn parameter_end_byte(p: &Parameter) -> Option<usize> {
-    let bp = p.byte_position? as usize;
-    let bits = match &p.dop {
-        Some(Dop::Leaf(l)) => l.bit_length?,
-        _ => return None,
-    };
-    let total = p.bit_position as usize + bits as usize;
-    Some(bp + total.div_ceil(8))
-}
-
-/// Coerce a JSON scalar (a number, or a hex string) to `u64` — `CODED-CONST`
-/// constants and TEXTTABLE coded values arrive either way depending on the
-/// coded base type.
-///
-/// A numeric coded value (`A_UINT32` etc.) is a JSON number.  A byte-field
-/// coded value (`A_BYTEFIELD` — e.g. the 24-bit "VW Common Control State"
-/// TEXTTABLE, whose options are `"000000"` / `"FFFFFF"`) is emitted by the
-/// extractor's `bytes_hex` as a separator-free hex *string*.  Every string
-/// that reaches here is therefore hex — parse it as such (a bare `"FFFFFF"`
-/// is not a decimal number, so the old decimal fallback silently dropped it).
-fn json_value_as_u64(v: &serde_json::Value) -> Option<u64> {
-    if let Some(n) = v.as_u64() {
-        return Some(n);
-    }
-    if let Some(i) = v.as_i64() {
-        return Some(i as u64);
-    }
-    if let Some(s) = v.as_str() {
-        let s: &str = s.trim();
-        let hex = s
-            .strip_prefix("0x")
-            .or_else(|| s.strip_prefix("0X"))
-            .unwrap_or(s);
-        return u64::from_str_radix(hex, 16).ok();
-    }
-    None
-}
-
-/// Pack `value` into `buf` at the parameter's byte/bit position.
-fn write_param(buf: &mut [u8], p: &Parameter, value: u64) -> Result<(), String> {
-    let byte_pos = p.byte_position.unwrap_or(0) as usize;
-    let leaf = match &p.dop {
-        Some(Dop::Leaf(l)) => l,
-        _ => return Err("parameter has no leaf DOP".into()),
-    };
-    let bits = leaf.bit_length.ok_or("missing bit_length")? as usize;
-    let total = p.bit_position as usize + bits;
-    let nbytes = total.div_ceil(8);
-    if byte_pos + nbytes > buf.len() {
-        return Err(format!("CODED-CONST overruns buffer @ byte {byte_pos}"));
-    }
-    let mask = if bits >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << bits) - 1
-    };
-    let v = (value & mask) << p.bit_position as usize;
-    let be = leaf.is_big_endian();
-    let region = &mut buf[byte_pos..byte_pos + nbytes];
-    // OR into existing bytes — RESERVED bits inside the region stay zero.
-    for (i, byte) in region.iter_mut().enumerate() {
-        let shift = if be { (nbytes - 1 - i) * 8 } else { i * 8 };
-        *byte |= ((v >> shift) & 0xFF) as u8;
-    }
-    Ok(())
-}
-
 // ─── Pre-fill (read → edit fields) ──────────────────────────────────────────
 
 /// Pre-fill the edit fields for a record from the bytes just read, so the
@@ -524,7 +451,7 @@ fn prefill_value(p: &Parameter, raw: &[u8]) -> Option<String> {
     match value_input_for(p)? {
         ValueInput::Choice(_) => {
             let leaf = leaf_of(p).ok()?;
-            let coded = read_param(raw, p)?;
+            let coded = scalar::read_param(raw, p)?;
             // Show the matching option label; fall back to the raw number
             // when the read value isn't one of the catalogued options.
             let label = texttable_options(leaf)
@@ -536,7 +463,7 @@ fn prefill_value(p: &Parameter, raw: &[u8]) -> Option<String> {
         }
         ValueInput::Number { .. } => {
             let leaf = leaf_of(p).ok()?;
-            let coded = read_param(raw, p)?;
+            let coded = scalar::read_param(raw, p)?;
             // A LINEAR formula displays the physical value; everything else
             // shows the coded integer directly — which is what the encoder
             // expects to receive back.
@@ -556,48 +483,14 @@ fn prefill_value(p: &Parameter, raw: &[u8]) -> Option<String> {
             if start >= raw.len() {
                 return Some(String::new());
             }
-            Some(hex_string(&raw[start..]))
+            Some(hex_bytes(&raw[start..]))
         }
     }
 }
 
-/// Extract the coded integer a fixed-width leaf parameter currently holds —
-/// the inverse of [`write_param`].  Returns `None` for non-leaf or
-/// variable-length parameters, or when `buf` is too short.
-fn read_param(buf: &[u8], p: &Parameter) -> Option<u64> {
-    let byte_pos = p.byte_position? as usize;
-    let leaf = match &p.dop {
-        Some(Dop::Leaf(l)) => l,
-        _ => return None,
-    };
-    let bits = leaf.bit_length? as usize;
-    if bits == 0 {
-        return None;
-    }
-    let nbytes = (p.bit_position as usize + bits).div_ceil(8);
-    if byte_pos + nbytes > buf.len() {
-        return None;
-    }
-    let region = &buf[byte_pos..byte_pos + nbytes];
-    let raw = if leaf.is_big_endian() {
-        region.iter().fold(0u64, |acc, &b| (acc << 8) | b as u64)
-    } else {
-        region
-            .iter()
-            .rev()
-            .fold(0u64, |acc, &b| (acc << 8) | b as u64)
-    };
-    let mask = if bits >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << bits) - 1
-    };
-    Some((raw >> p.bit_position) & mask)
-}
-
-/// Space-separated uppercase hex (`[0xDE, 0xAD] → "DE AD"`) — the edit-box
-/// form for a hex `VALUE` field; [`parse_hex`] accepts this shape back.
-fn hex_string(bytes: &[u8]) -> String {
+/// Space-separated uppercase hex (`[0xDE, 0xAD] → "DE AD"`); [`parse_hex`]
+/// accepts this shape back.
+pub fn hex_bytes(bytes: &[u8]) -> String {
     bytes
         .iter()
         .map(|b| format!("{b:02X}"))
@@ -611,123 +504,203 @@ fn hex_string(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::model::Structure;
+    use serde_json::{json, Value};
+
+    // ─── Fixture builders ───────────────────────────────────────────────────
+    //
+    // The tests differ in a handful of DOP fields; spelling out the whole tree
+    // each time buried what each one was actually about.
+
+    /// A fixed-width `STANDARD-LENGTH-TYPE` IDENTICAL leaf.
+    fn int(bits: u32) -> Value {
+        json!({
+            "type": "DOP",
+            "coded_base_data_type": "A-UINT32",
+            "diag_coded_type": "STANDARD-LENGTH-TYPE",
+            "bit_length": bits,
+            "encoding": "NONE",
+            "endianness": "big",
+            "physical_base_data_type": "A-UINT32",
+            "compu_category": "IDENTICAL"
+        })
+    }
+
+    /// A fixed-width TEXTTABLE leaf over `(coded value, label)` options. The
+    /// coded values are `Value`s because the database spells a byte-field's
+    /// as a separator-free hex string.
+    fn texttable(bits: u32, coded_type: &str, options: &[(Value, &str)]) -> Value {
+        let scales: Vec<Value> = options
+            .iter()
+            .map(|(coded, label)| {
+                json!({ "lower_limit": coded, "upper_limit": coded, "long_name": label })
+            })
+            .collect();
+        json!({
+            "type": "DOP",
+            "coded_base_data_type": coded_type,
+            "diag_coded_type": "STANDARD-LENGTH-TYPE",
+            "bit_length": bits,
+            "endianness": "big",
+            "physical_base_data_type": "A-UNICODE2STRING",
+            "compu_category": "TEXTTABLE",
+            "compu_scales": scales
+        })
+    }
+
+    /// A `MIN-MAX-LENGTH-TYPE` byte field. `max_length` 0 is MCD's
+    /// `DOP_BYTEFIELDEmpty` placeholder — a field that carries no bytes.
+    fn bytefield(min_length: u32, max_length: u32) -> Value {
+        json!({
+            "type": "DOP",
+            "coded_base_data_type": "A_BYTEFIELD",
+            "diag_coded_type": "MIN-MAX-LENGTH-TYPE",
+            "min_length": min_length,
+            "max_length": max_length,
+            "termination": "END-OF-PDU",
+            "endianness": "big",
+            "physical_base_data_type": "A_BYTEFIELD",
+            "compu_category": "IDENTICAL"
+        })
+    }
+
+    /// A `PARAM-LENGTH-INFO-TYPE` byte field whose length is carried by the
+    /// LENGTH-KEY parameter named `length_key`.
+    fn sized_bytefield(length_key: &str) -> Value {
+        json!({
+            "type": "DOP",
+            "coded_base_data_type": "A_BYTEFIELD",
+            "diag_coded_type": "PARAM-LENGTH-INFO-TYPE",
+            "bit_length": null,
+            "length_key_short_name": length_key,
+            "endianness": "big",
+            "physical_base_data_type": "A_BYTEFIELD",
+            "compu_category": "IDENTICAL"
+        })
+    }
+
+    /// A LINEAR leaf — the shape a LENGTH-KEY carries in the real database.
+    fn linear(bits: u32, bit_mask: &str, formula: &str) -> Value {
+        let infinite = json!({ "type": "INFINITE", "value": null });
+        json!({
+            "type": "DOP",
+            "coded_base_data_type": "A_UINT32",
+            "diag_coded_type": "STANDARD-LENGTH-TYPE",
+            "bit_length": bits,
+            "bit_mask": bit_mask,
+            "endianness": "big",
+            "physical_base_data_type": "A_UINT32",
+            "compu_category": "LINEAR",
+            "compu_scale": {
+                "coded_lower_limit": infinite,
+                "coded_upper_limit": infinite,
+                "physical_lower_limit": infinite,
+                "physical_upper_limit": infinite,
+                "formula": formula
+            }
+        })
+    }
+
+    /// One parameter at `byte`/`bit`. Chain [`with`] for the odds and ends
+    /// (`constant`, `default_value`, `short_name`).
+    fn param(name: &str, kind: &str, byte: u32, bit: u32, dop: Value) -> Value {
+        json!({
+            "long_name": name,
+            "byte_position": byte,
+            "bit_position": bit,
+            "parameter_type": kind,
+            "dop": dop
+        })
+    }
+
+    fn with(mut p: Value, key: &str, value: Value) -> Value {
+        p[key] = value;
+        p
+    }
+
+    /// The `{ data_type, value }` wrapper `constant` / `default_value` use.
+    fn scalar_value(data_type: &str, value: Value) -> Value {
+        json!({ "data_type": data_type, "value": value })
+    }
+
+    fn structure(byte_size: Option<u32>, parameters: Vec<Value>) -> Structure {
+        serde_json::from_value(json!({
+            "long_name": "s",
+            "byte_size": byte_size,
+            "parameters": parameters
+        }))
+        .unwrap()
+    }
+
+    fn inputs(pairs: &[(usize, &str)]) -> BTreeMap<usize, String> {
+        pairs.iter().map(|(i, v)| (*i, (*v).to_string())).collect()
+    }
+
+    // ─── Encoding ───────────────────────────────────────────────────────────
 
     #[test]
     fn encode_coded_const_24bit_be() {
-        // Single CODED-CONST parameter of bit_length 24, big-endian,
-        // constant 0x400000 → [0x40, 0x00, 0x00].
-        let json = serde_json::json!({
-            "long_name": "opt",
-            "byte_size": 3,
-            "parameters": [{
-                "long_name": "opt",
-                "byte_position": 0,
-                "bit_position": 0,
-                "parameter_type": "CODED-CONST",
-                "constant": { "data_type": "A_UINT32", "value": 0x400000u32 },
-                "dop": {
-                    "type": "DOP",
-                    "coded_base_data_type": "A-UINT32",
-                    "diag_coded_type": "STANDARD-LENGTH-TYPE",
-                    "bit_length": 24,
-                    "encoding": "NONE",
-                    "endianness": "big",
-                    "physical_base_data_type": "A-UINT32",
-                    "compu_category": "IDENTICAL"
-                }
-            }]
-        });
-        let s: Structure = serde_json::from_value(json).unwrap();
+        let s = structure(
+            Some(3),
+            vec![with(
+                param("opt", "CODED-CONST", 0, 0, int(24)),
+                "constant",
+                scalar_value("A_UINT32", json!(0x400000u32)),
+            )],
+        );
         let encoded = encode_option_record(&s, &BTreeMap::new()).unwrap().unwrap();
         assert_eq!(encoded, vec![0x40, 0x00, 0x00]);
     }
 
     #[test]
     fn encode_no_request_means_no_option() {
-        let s = Structure {
-            long_name: None,
-            description: None,
-            byte_size: Some(0),
-            parameters: vec![],
-        };
+        let s = structure(Some(0), vec![]);
         assert_eq!(encode_option_record(&s, &BTreeMap::new()).unwrap(), None);
     }
 
     /// A single 8-bit IDENTICAL `VALUE` parameter — needs a user input.
     fn value_param_structure() -> Structure {
-        let json = serde_json::json!({
-            "long_name": "needs_input",
-            "byte_size": 1,
-            "parameters": [{
-                "long_name": "x",
-                "byte_position": 0,
-                "bit_position": 0,
-                "parameter_type": "VALUE",
-                "dop": {
-                    "type": "DOP",
-                    "coded_base_data_type": "A-UINT32",
-                    "diag_coded_type": "STANDARD-LENGTH-TYPE",
-                    "bit_length": 8,
-                    "encoding": "NONE",
-                    "endianness": "big",
-                    "physical_base_data_type": "A-UINT32",
-                    "compu_category": "IDENTICAL"
-                }
-            }]
-        });
-        serde_json::from_value(json).unwrap()
+        structure(Some(1), vec![param("x", "VALUE", 0, 0, int(8))])
     }
 
     #[test]
     fn encode_value_param_needs_input() {
         // No input supplied → the encoder reports the missing value
         // instead of producing bytes.
-        let s = value_param_structure();
-        assert!(encode_option_record(&s, &BTreeMap::new()).is_err());
+        assert!(encode_option_record(&value_param_structure(), &BTreeMap::new()).is_err());
     }
 
     #[test]
     fn encode_value_param_with_input() {
         let s = value_param_structure();
-        let inputs = BTreeMap::from([(0usize, "0x2A".to_string())]);
-        let encoded = encode_option_record(&s, &inputs).unwrap().unwrap();
-        assert_eq!(encoded, vec![0x2A]);
+        let encoded = encode_option_record(&s, &inputs(&[(0, "42")]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(encoded, vec![42]);
     }
 
     #[test]
     fn encode_texttable_value_picks_coded() {
-        // A TEXTTABLE VALUE parameter: the user picks a label, the encoder
-        // packs the matching `lower_limit` coded value.
-        let json = serde_json::json!({
-            "long_name": "tt",
-            "byte_size": 1,
-            "parameters": [{
-                "long_name": "mode",
-                "byte_position": 0,
-                "bit_position": 0,
-                "parameter_type": "VALUE",
-                "dop": {
-                    "type": "DOP",
-                    "coded_base_data_type": "A-UINT32",
-                    "diag_coded_type": "STANDARD-LENGTH-TYPE",
-                    "bit_length": 8,
-                    "endianness": "big",
-                    "physical_base_data_type": "A-UNICODE2STRING",
-                    "compu_category": "TEXTTABLE",
-                    "compu_scales": [
-                        { "lower_limit": 161, "upper_limit": 161, "long_name": "Entry 1" },
-                        { "lower_limit": 162, "upper_limit": 162, "long_name": "Entry 2" }
-                    ]
-                }
-            }]
-        });
-        let s: Structure = serde_json::from_value(json).unwrap();
-        let inputs = BTreeMap::from([(0usize, "Entry 2".to_string())]);
-        let encoded = encode_option_record(&s, &inputs).unwrap().unwrap();
+        // The user picks a label; the encoder packs the matching coded value.
+        let s = structure(
+            Some(1),
+            vec![param(
+                "mode",
+                "VALUE",
+                0,
+                0,
+                texttable(
+                    8,
+                    "A-UINT32",
+                    &[(json!(161), "Entry 1"), (json!(162), "Entry 2")],
+                ),
+            )],
+        );
+        let encoded = encode_option_record(&s, &inputs(&[(0, "Entry 2")]))
+            .unwrap()
+            .unwrap();
         assert_eq!(encoded, vec![162]);
         // An input that isn't one of the offered options is rejected.
-        let bad = BTreeMap::from([(0usize, "Entry 9".to_string())]);
-        assert!(encode_option_record(&s, &bad).is_err());
+        assert!(encode_option_record(&s, &inputs(&[(0, "Entry 9")])).is_err());
     }
 
     #[test]
@@ -735,44 +708,36 @@ mod tests {
         // The 24-bit "VW Common Control State" Output-Test shape: an
         // `A_BYTEFIELD` TEXTTABLE whose coded values are hex *strings*
         // (`bytes_hex` output — no `0x` prefix).  Both options must be
-        // offered, and "FFFFFF" must round-trip — the old decimal-only
-        // string parse silently dropped it, leaving an OFF-only dropdown.
-        let json = serde_json::json!({
-            "long_name": "ctrl",
-            "byte_size": 3,
-            "parameters": [{
-                "long_name": "VW Common Control State",
-                "byte_position": 0,
-                "bit_position": 0,
-                "parameter_type": "PHYS-CONST",
-                "dop": {
-                    "type": "DOP",
-                    "coded_base_data_type": "A_BYTEFIELD",
-                    "diag_coded_type": "STANDARD-LENGTH-TYPE",
-                    "bit_length": 24,
-                    "endianness": "big",
-                    "physical_base_data_type": "A-UNICODE2STRING",
-                    "compu_category": "TEXTTABLE",
-                    "compu_scales": [
-                        { "lower_limit": "000000", "upper_limit": "000000", "long_name": "OFF" },
-                        { "lower_limit": "FFFFFF", "upper_limit": "FFFFFF", "long_name": "ON" }
-                    ]
-                }
-            }]
-        });
-        let s: Structure = serde_json::from_value(json).unwrap();
+        // offered, and "FFFFFF" must round-trip — a decimal-only string parse
+        // silently drops it, leaving an OFF-only dropdown.
+        let s = structure(
+            Some(3),
+            vec![param(
+                "VW Common Control State",
+                "PHYS-CONST",
+                0,
+                0,
+                texttable(
+                    24,
+                    "A_BYTEFIELD",
+                    &[(json!("000000"), "OFF"), (json!("FFFFFF"), "ON")],
+                ),
+            )],
+        );
         match value_input_for(&s.parameters[0]) {
             Some(ValueInput::Choice(opts)) => assert_eq!(opts, vec!["OFF", "ON"]),
             other => panic!("expected a two-option Choice, got {other:?}"),
         }
-        let on = BTreeMap::from([(0usize, "ON".to_string())]);
         assert_eq!(
-            encode_option_record(&s, &on).unwrap().unwrap(),
+            encode_option_record(&s, &inputs(&[(0, "ON")]))
+                .unwrap()
+                .unwrap(),
             vec![0xFF, 0xFF, 0xFF],
         );
-        let off = BTreeMap::from([(0usize, "OFF".to_string())]);
         assert_eq!(
-            encode_option_record(&s, &off).unwrap().unwrap(),
+            encode_option_record(&s, &inputs(&[(0, "OFF")]))
+                .unwrap()
+                .unwrap(),
             vec![0x00, 0x00, 0x00],
         );
     }
@@ -780,55 +745,22 @@ mod tests {
     #[test]
     fn encode_variable_length_hex_value() {
         // A MIN-MAX-LENGTH byte field (no bit_length) → hex entry.
-        let json = serde_json::json!({
-            "long_name": "blob",
-            "byte_size": 0,
-            "parameters": [{
-                "long_name": "payload",
-                "byte_position": 0,
-                "bit_position": 0,
-                "parameter_type": "VALUE",
-                "dop": {
-                    "type": "DOP",
-                    "coded_base_data_type": "A-BYTEFIELD",
-                    "diag_coded_type": "MIN-MAX-LENGTH-TYPE",
-                    "endianness": "big",
-                    "physical_base_data_type": "A-BYTEFIELD",
-                    "compu_category": "IDENTICAL"
-                }
-            }]
-        });
-        let s: Structure = serde_json::from_value(json).unwrap();
-        let inputs = BTreeMap::from([(0usize, "DE AD BE EF".to_string())]);
-        let encoded = encode_option_record(&s, &inputs).unwrap().unwrap();
+        let s = structure(
+            Some(0),
+            vec![param("payload", "VALUE", 0, 0, bytefield(0, 65535))],
+        );
+        let encoded = encode_option_record(&s, &inputs(&[(0, "DE AD BE EF")]))
+            .unwrap()
+            .unwrap();
         assert_eq!(encoded, vec![0xDE, 0xAD, 0xBE, 0xEF]);
     }
 
     #[test]
     fn read_param_extracts_subbyte() {
         // A 4-bit field at bit_position 4 of a 1-byte structure.
-        let json = serde_json::json!({
-            "long_name": "s",
-            "byte_size": 1,
-            "parameters": [{
-                "long_name": "hi",
-                "byte_position": 0,
-                "bit_position": 4,
-                "parameter_type": "VALUE",
-                "dop": {
-                    "type": "DOP",
-                    "coded_base_data_type": "A-UINT32",
-                    "diag_coded_type": "STANDARD-LENGTH-TYPE",
-                    "bit_length": 4,
-                    "endianness": "big",
-                    "physical_base_data_type": "A-UINT32",
-                    "compu_category": "IDENTICAL"
-                }
-            }]
-        });
-        let s: Structure = serde_json::from_value(json).unwrap();
+        let s = structure(Some(1), vec![param("hi", "VALUE", 0, 4, int(4))]);
         // byte 0xA5 = 1010_0101; bits [4..8) = 1010 = 0xA.
-        assert_eq!(read_param(&[0xA5], &s.parameters[0]), Some(0xA));
+        assert_eq!(scalar::read_param(&[0xA5], &s.parameters[0]), Some(0xA));
     }
 
     #[test]
@@ -836,126 +768,87 @@ mod tests {
         // A `PHYS_CONST` spelled with an underscore must be treated exactly
         // like the hyphenated `PHYS-CONST` — editable, seeded from its
         // `constant` value.
-        let json = serde_json::json!({
-            "long_name": "pc",
-            "byte_size": 1,
-            "parameters": [{
-                "long_name": "x",
-                "byte_position": 0,
-                "bit_position": 0,
-                "parameter_type": "PHYS_CONST",
-                "constant": { "data_type": "A_UINT32", "value": "7" },
-                "dop": {
-                    "type": "DOP",
-                    "coded_base_data_type": "A-UINT32",
-                    "diag_coded_type": "STANDARD-LENGTH-TYPE",
-                    "bit_length": 8,
-                    "endianness": "big",
-                    "physical_base_data_type": "A-UINT32",
-                    "compu_category": "IDENTICAL"
-                }
-            }]
-        });
-        let s: Structure = serde_json::from_value(json).unwrap();
-        let inputs = prefill_defaults(&s);
-        assert_eq!(inputs.get(&0).map(String::as_str), Some("7"));
-        let encoded = encode_option_record(&s, &inputs).unwrap().unwrap();
+        let s = structure(
+            Some(1),
+            vec![with(
+                param("x", "PHYS_CONST", 0, 0, int(8)),
+                "constant",
+                scalar_value("A_UINT32", json!("7")),
+            )],
+        );
+        let seeded = prefill_defaults(&s);
+        assert_eq!(seeded.get(&0).map(String::as_str), Some("7"));
+        let encoded = encode_option_record(&s, &seeded).unwrap().unwrap();
         assert_eq!(encoded, vec![7]);
     }
 
+    // ─── Pre-fill ───────────────────────────────────────────────────────────
+
     #[test]
     fn prefill_defaults_seeds_single_option_texttable() {
-        // A TEXTTABLE VALUE parameter with exactly one option and no
-        // database default — the DQ250 `Basic_Adjustment_Transmission`
-        // shape.  `prefill_defaults` must pre-select the lone option so the
-        // routine isn't blocked on "needs a value".
-        let json = serde_json::json!({
-            "long_name": "reset",
-            "byte_size": 2,
-            "parameters": [{
-                "long_name": "Reset of Adaption Values",
-                "byte_position": 0,
-                "bit_position": 0,
-                "parameter_type": "VALUE",
-                "dop": {
-                    "type": "DOP",
-                    "coded_base_data_type": "A-BYTEFIELD",
-                    "diag_coded_type": "STANDARD-LENGTH-TYPE",
-                    "bit_length": 16,
-                    "endianness": "big",
-                    "physical_base_data_type": "A-UNICODE2STRING",
-                    "compu_category": "TEXTTABLE",
-                    "compu_scales": [
-                        { "lower_limit": 0, "upper_limit": 0, "long_name": "not available" }
-                    ]
-                }
-            }]
-        });
-        let s: Structure = serde_json::from_value(json).unwrap();
-        let inputs = prefill_defaults(&s);
-        assert_eq!(inputs.get(&0).map(String::as_str), Some("not available"));
-        let encoded = encode_option_record(&s, &inputs).unwrap().unwrap();
+        // One option and no database default — the DQ250
+        // `Basic_Adjustment_Transmission` shape. The lone option must be
+        // pre-selected so the routine isn't blocked on "needs a value".
+        let s = structure(
+            Some(2),
+            vec![param(
+                "Reset of Adaption Values",
+                "VALUE",
+                0,
+                0,
+                texttable(16, "A-BYTEFIELD", &[(json!(0), "not available")]),
+            )],
+        );
+        let seeded = prefill_defaults(&s);
+        assert_eq!(seeded.get(&0).map(String::as_str), Some("not available"));
+        let encoded = encode_option_record(&s, &seeded).unwrap().unwrap();
         assert_eq!(encoded, vec![0x00, 0x00]);
     }
 
     #[test]
     fn prefill_defaults_skips_multi_option_texttable() {
-        // A TEXTTABLE with two options is ambiguous — leave it for the user.
-        let json = serde_json::json!({
-            "long_name": "pick",
-            "byte_size": 1,
-            "parameters": [{
-                "long_name": "mode",
-                "byte_position": 0,
-                "bit_position": 0,
-                "parameter_type": "VALUE",
-                "dop": {
-                    "type": "DOP",
-                    "coded_base_data_type": "A-UINT32",
-                    "diag_coded_type": "STANDARD-LENGTH-TYPE",
-                    "bit_length": 8,
-                    "endianness": "big",
-                    "physical_base_data_type": "A-UNICODE2STRING",
-                    "compu_category": "TEXTTABLE",
-                    "compu_scales": [
-                        { "lower_limit": 0, "upper_limit": 0, "long_name": "OFF" },
-                        { "lower_limit": 1, "upper_limit": 1, "long_name": "ON" }
-                    ]
-                }
-            }]
-        });
-        let s: Structure = serde_json::from_value(json).unwrap();
+        // Two options are ambiguous — leave the choice to the user.
+        let s = structure(
+            Some(1),
+            vec![param(
+                "mode",
+                "VALUE",
+                0,
+                0,
+                texttable(8, "A-UINT32", &[(json!(0), "OFF"), (json!(1), "ON")]),
+            )],
+        );
         assert!(prefill_defaults(&s).is_empty());
     }
 
+    #[test]
+    fn prefill_then_encode_round_trips() {
+        // Reading a record, pre-filling the edit fields, then re-encoding
+        // with no edits must reproduce the original bytes exactly.
+        let s = value_param_structure();
+        let seeded = prefill_inputs(&s, &[0x5A]);
+        assert_eq!(seeded.get(&0).map(String::as_str), Some("90"));
+        let encoded = encode_option_record(&s, &seeded).unwrap().unwrap();
+        assert_eq!(encoded, vec![0x5A]);
+    }
+
+    // ─── Empty and optional variable-length fields ──────────────────────────
+
     /// The empty `Routine Control Type` option record: one `VALUE` parameter
     /// whose DOP is a MIN-MAX-LENGTH bytefield with `min_length`/`max_length`
-    /// both 0 (MCD's `DOP_BYTEFIELDEmpty`).  The database itself says the
-    /// field carries no bytes, so it must encode with no user input — and
-    /// `value_input_for` must offer no widget for it.
+    /// both 0 (MCD's `DOP_BYTEFIELDEmpty`). The database itself says the field
+    /// carries no bytes, so it must encode with no user input.
     fn empty_routine_control_type() -> Structure {
-        let json = serde_json::json!({
-            "long_name": "Struktur Routine Control Type",
-            "byte_size": null,
-            "parameters": [{
-                "long_name": "Routine Control Type",
-                "byte_position": 0,
-                "bit_position": 0,
-                "parameter_type": "VALUE",
-                "dop": {
-                    "type": "DOP",
-                    "coded_base_data_type": "A_BYTEFIELD",
-                    "diag_coded_type": "MIN-MAX-LENGTH-TYPE",
-                    "min_length": 0,
-                    "max_length": 0,
-                    "termination": "END-OF-PDU",
-                    "endianness": "big",
-                    "physical_base_data_type": "A_BYTEFIELD",
-                    "compu_category": "IDENTICAL"
-                }
-            }]
-        });
-        serde_json::from_value(json).unwrap()
+        structure(
+            None,
+            vec![param(
+                "Routine Control Type",
+                "VALUE",
+                0,
+                0,
+                bytefield(0, 0),
+            )],
+        )
     }
 
     #[test]
@@ -967,8 +860,6 @@ mod tests {
 
     #[test]
     fn empty_option_record_encodes_without_input() {
-        // A routine whose only request parameter is the empty option record
-        // must Start with no user input — the encoder packs zero bytes.
         let s = empty_routine_control_type();
         assert_eq!(
             encode_option_record(&s, &BTreeMap::new()).unwrap(),
@@ -983,166 +874,66 @@ mod tests {
         // A genuinely variable-length field (`min_length` 0, `max_length`
         // large) is optional: a blank input encodes nothing rather than
         // erroring, but a supplied hex string still packs through.
-        let json = serde_json::json!({
-            "long_name": "opt",
-            "byte_size": null,
-            "parameters": [{
-                "long_name": "payload",
-                "byte_position": 0,
-                "bit_position": 0,
-                "parameter_type": "VALUE",
-                "dop": {
-                    "type": "DOP",
-                    "coded_base_data_type": "A_BYTEFIELD",
-                    "diag_coded_type": "MIN-MAX-LENGTH-TYPE",
-                    "min_length": 0,
-                    "max_length": 65535,
-                    "termination": "END-OF-PDU",
-                    "endianness": "big",
-                    "physical_base_data_type": "A_BYTEFIELD",
-                    "compu_category": "IDENTICAL"
-                }
-            }]
-        });
-        let s: Structure = serde_json::from_value(json).unwrap();
+        let s = structure(
+            None,
+            vec![param("payload", "VALUE", 0, 0, bytefield(0, 65535))],
+        );
         assert_eq!(
             encode_option_record(&s, &BTreeMap::new()).unwrap(),
             Some(Vec::new())
         );
-        let inputs = BTreeMap::from([(0usize, "DE AD".to_string())]);
         assert_eq!(
-            encode_option_record(&s, &inputs).unwrap(),
+            encode_option_record(&s, &inputs(&[(0, "DE AD")])).unwrap(),
             Some(vec![0xDE, 0xAD]),
         );
     }
 
-    #[test]
-    fn prefill_then_encode_round_trips() {
-        // Reading a record, pre-filling the edit fields, then re-encoding
-        // with no edits must reproduce the original bytes exactly.
-        let s = value_param_structure();
-        let inputs = prefill_inputs(&s, &[0x5A]);
-        assert_eq!(inputs.get(&0).map(String::as_str), Some("90"));
-        let encoded = encode_option_record(&s, &inputs).unwrap().unwrap();
-        assert_eq!(encoded, vec![0x5A]);
-    }
+    // ─── LENGTH-KEY pairing ─────────────────────────────────────────────────
 
     /// Mirror of AUE41's `Verify_partial_software_checksum` (RID 0x544) option
     /// record: two LENGTH-KEY parameters packed into byte 0 (12 + 4 bits)
     /// followed by two `PARAM-LENGTH-INFO-TYPE` VALUE byte-fields. The
-    /// encoder must:
-    ///   1. lay out the two variable-length VALUEs sequentially starting at
-    ///      the static prefix's end (byte 2),
-    ///   2. write each VALUE's byte length into its paired LENGTH-KEY
-    ///      (matched by `length_key_short_name` → `short_name`),
-    ///   3. NOT prompt the user for the LENGTH-KEY fields.
+    /// encoder must lay the two variable-length VALUEs out sequentially from
+    /// the static prefix's end, write each one's byte length into its paired
+    /// LENGTH-KEY, and never prompt the user for a LENGTH-KEY.
     fn verify_partial_software_checksum_structure() -> Structure {
-        let json = serde_json::json!({
-            "long_name": "Verify_partial_software_checksum",
-            "byte_size": null,
-            "parameters": [
-                {
-                    "long_name": "Length Identifier - Checksum/Signature",
-                    "short_name": "Param_LengtIdentCheckSigna",
-                    "byte_position": 0,
-                    "bit_position": 0,
-                    "parameter_type": "LENGTH-KEY",
-                    "dop": {
-                        "type": "DOP",
-                        "coded_base_data_type": "A_UINT32",
-                        "diag_coded_type": "STANDARD-LENGTH-TYPE",
-                        "bit_length": 12,
-                        "bit_mask": "0FFF",
-                        "endianness": "big",
-                        "physical_base_data_type": "A_UINT32",
-                        "compu_category": "LINEAR",
-                        "compu_scale": {
-                            "coded_lower_limit": { "type": "INFINITE", "value": null },
-                            "coded_upper_limit": { "type": "INFINITE", "value": null },
-                            "physical_lower_limit": { "type": "INFINITE", "value": null },
-                            "physical_upper_limit": { "type": "INFINITE", "value": null },
-                            "formula": "(0.0 + (x * 8.0)) / 1.0"
-                        }
-                    }
-                },
-                {
-                    "long_name": "Length Identifier - Memory Address",
-                    "short_name": "Param_LengtIdentMemorAddre",
-                    "byte_position": 0,
-                    "bit_position": 4,
-                    "parameter_type": "LENGTH-KEY",
-                    "dop": {
-                        "type": "DOP",
-                        "coded_base_data_type": "A_UINT32",
-                        "diag_coded_type": "STANDARD-LENGTH-TYPE",
-                        "bit_length": 4,
-                        "bit_mask": "0F",
-                        "endianness": "big",
-                        "physical_base_data_type": "A_UINT32",
-                        "compu_category": "LINEAR",
-                        "compu_scale": {
-                            "coded_lower_limit": { "type": "INFINITE", "value": null },
-                            "coded_upper_limit": { "type": "INFINITE", "value": null },
-                            "physical_lower_limit": { "type": "INFINITE", "value": null },
-                            "physical_upper_limit": { "type": "INFINITE", "value": null },
-                            "formula": "(0.0 + (x * 8.0)) / 1.0"
-                        }
-                    }
-                },
-                {
-                    "long_name": "Memory Address",
-                    "short_name": "Param_MemorAddre",
-                    "byte_position": 2,
-                    "bit_position": 0,
-                    "parameter_type": "VALUE",
-                    "dop": {
-                        "type": "DOP",
-                        "coded_base_data_type": "A_BYTEFIELD",
-                        "diag_coded_type": "PARAM-LENGTH-INFO-TYPE",
-                        "bit_length": null,
-                        "length_key_short_name": "Param_LengtIdentMemorAddre",
-                        "endianness": "big",
-                        "physical_base_data_type": "A_BYTEFIELD",
-                        "compu_category": "IDENTICAL"
-                    }
-                },
-                {
-                    "long_name": "Checksum/Signature",
-                    "short_name": "Param_CheckSigna",
-                    "byte_position": 2,
-                    "bit_position": 0,
-                    "parameter_type": "VALUE",
-                    "dop": {
-                        "type": "DOP",
-                        "coded_base_data_type": "A_BYTEFIELD",
-                        "diag_coded_type": "PARAM-LENGTH-INFO-TYPE",
-                        "bit_length": null,
-                        "length_key_short_name": "Param_LengtIdentCheckSigna",
-                        "endianness": "big",
-                        "physical_base_data_type": "A_BYTEFIELD",
-                        "compu_category": "IDENTICAL"
-                    }
-                }
-            ]
-        });
-        serde_json::from_value(json).unwrap()
+        const SCALE: &str = "(0.0 + (x * 8.0)) / 1.0";
+        let key = |name: &str, bits: u32, bit: u32, mask: &str| {
+            with(
+                param(name, "LENGTH-KEY", 0, bit, linear(bits, mask, SCALE)),
+                "short_name",
+                json!(name),
+            )
+        };
+        let field = |name: &str, length_key: &str| {
+            with(
+                param(name, "VALUE", 2, 0, sized_bytefield(length_key)),
+                "short_name",
+                json!(name),
+            )
+        };
+        structure(
+            None,
+            vec![
+                key("Param_LengtIdentCheckSigna", 12, 0, "0FFF"),
+                key("Param_LengtIdentMemorAddre", 4, 4, "0F"),
+                field("Param_MemorAddre", "Param_LengtIdentMemorAddre"),
+                field("Param_CheckSigna", "Param_LengtIdentCheckSigna"),
+            ],
+        )
     }
 
     #[test]
     fn length_key_paired_value_encodes() {
-        // User supplies a 4-byte memory address and a 4-byte checksum.
-        // Expected layout:
+        // A 4-byte memory address and a 4-byte checksum. Expected layout:
         //   byte 0 — high nibble = mem-addr length (4), low nibble = high
         //            nibble of checksum length (0)
         //   byte 1 — low byte of checksum length (4) → 0x04
-        //   bytes 2..6 — memory address
-        //   bytes 6..10 — checksum
+        //   bytes 2..6 — memory address, 6..10 — checksum
         let s = verify_partial_software_checksum_structure();
-        let inputs = BTreeMap::from([
-            (2usize, "12 34 56 78".to_string()), // Memory Address
-            (3usize, "DE AD BE EF".to_string()), // Checksum/Signature
-        ]);
-        let encoded = encode_option_record(&s, &inputs).unwrap().unwrap();
+        let encoded = encode_option_record(&s, &inputs(&[(2, "12 34 56 78"), (3, "DE AD BE EF")]))
+            .unwrap()
+            .unwrap();
         assert_eq!(
             encoded,
             vec![0x40, 0x04, 0x12, 0x34, 0x56, 0x78, 0xDE, 0xAD, 0xBE, 0xEF],
@@ -1151,8 +942,6 @@ mod tests {
 
     #[test]
     fn length_key_parameters_have_no_input_widget() {
-        // The two LENGTH-KEY parameters must NOT prompt the user; only the
-        // two VALUE parameters do.
         let s = verify_partial_software_checksum_structure();
         assert!(
             value_input_for(&s.parameters[0]).is_none(),
@@ -1174,11 +963,11 @@ mod tests {
 
     #[test]
     fn length_key_with_empty_payload_encodes_zero_lengths() {
-        // Both VALUE inputs blank → the structure encodes as only the 2-byte
-        // LENGTH-KEY prefix, both fields zero.
+        // Both VALUE inputs blank → only the 2-byte LENGTH-KEY prefix.
         let s = verify_partial_software_checksum_structure();
-        let inputs = BTreeMap::from([(2usize, "".to_string()), (3usize, "".to_string())]);
-        let encoded = encode_option_record(&s, &inputs).unwrap().unwrap();
+        let encoded = encode_option_record(&s, &inputs(&[(2, ""), (3, "")]))
+            .unwrap()
+            .unwrap();
         assert_eq!(encoded, vec![0x00, 0x00]);
     }
 }

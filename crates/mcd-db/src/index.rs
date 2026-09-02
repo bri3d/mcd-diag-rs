@@ -12,16 +12,63 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::basic_settings::{self, BasicSettingsFile};
-use crate::did_records::{self, DidRecordError};
-use crate::dtcs::{self, DtcError};
-use crate::freezeframe::{self, FreezeFrameCatalog, FreezeFrameError};
-use crate::model::{DidDef, Dtc, EcuVariantPattern, Protocol};
-use crate::mwb::{self, Mwb, MwbError};
-use crate::output_tests::{self, OutputTestsFile};
-use crate::patterns;
-use crate::services::{self, ServicesFile};
+use crate::decode::{self, SectionError};
+use crate::freezeframe::{FreezeFrameCatalog, FreezeFrameRecord};
+use crate::model::{
+    BasicSettingsFile, DidDef, Dtc, EcuVariantPattern, OutputTestsFile, Protocol, ServicesFile,
+};
+use crate::mwb::{self, Mwb};
 use crate::source::McdSource;
+
+/// A per-base-variant data section: the top-level directory it lives in and
+/// the file-name prefix of its per-ECU-variant files. Adding a section is one
+/// row here plus a `load_ev_*` wrapper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Section {
+    Dtcs,
+    Patterns,
+    Adapts,
+    Coding,
+    FreezeFrame,
+    BasicSettings,
+    OutputTests,
+    Services,
+}
+
+impl Section {
+    pub const ALL: [Section; 8] = [
+        Section::Dtcs,
+        Section::Patterns,
+        Section::Adapts,
+        Section::Coding,
+        Section::FreezeFrame,
+        Section::BasicSettings,
+        Section::OutputTests,
+        Section::Services,
+    ];
+
+    /// `(top-level directory, file-name prefix)`.
+    const fn parts(self) -> (&'static str, &'static str) {
+        match self {
+            Section::Dtcs => ("DTCs", "DTCDOP_VAGUDS_"),
+            Section::Patterns => ("Patterns", "PAT_"),
+            Section::Adapts => ("Adapts", "ADP_"),
+            Section::Coding => ("Coding", "VRC_"),
+            Section::FreezeFrame => ("FreezeFrame", "FF_"),
+            Section::BasicSettings => ("BasicSettings", "BS_"),
+            Section::OutputTests => ("OutputTests", "OT_"),
+            Section::Services => ("Services", "SVC_"),
+        }
+    }
+
+    pub const fn dir(self) -> &'static str {
+        self.parts().0
+    }
+
+    pub const fn prefix(self) -> &'static str {
+        self.parts().1
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct McdIndex {
@@ -54,22 +101,8 @@ pub struct BaseVariantIndex {
     pub bv_pids_path: Option<String>,
     /// EV short-name → `PIDs/<platform>/<bv>/MWB_EV_<short>.json`.
     pub ev_pids: BTreeMap<String, String>,
-    /// `DTCs/<platform>/<bv>/`, if present.
-    pub dtcs_dir: Option<String>,
-    /// `Patterns/<platform>/<bv>/`, if present.
-    pub patterns_dir: Option<String>,
-    /// `Adapts/<platform>/<bv>/`, if present.
-    pub adapts_dir: Option<String>,
-    /// `Coding/<platform>/<bv>/`, if present.
-    pub coding_dir: Option<String>,
-    /// `FreezeFrame/<platform>/<bv>/`, if present.
-    pub freezeframe_dir: Option<String>,
-    /// `BasicSettings/<platform>/<bv>/`, if present.
-    pub basic_settings_dir: Option<String>,
-    /// `OutputTests/<platform>/<bv>/`, if present.
-    pub output_tests_dir: Option<String>,
-    /// `Services/<platform>/<bv>/`, if present.
-    pub services_dir: Option<String>,
+    /// `<section>/<platform>/<bv>` for each section this BV publishes.
+    dirs: BTreeMap<Section, String>,
 }
 
 impl McdIndex {
@@ -121,29 +154,13 @@ impl McdIndex {
                         source: source.clone(),
                         bv_pids_path,
                         ev_pids,
-                        dtcs_dir: section_dir(&source, "DTCs", &platform_name, &bv_name),
-                        patterns_dir: section_dir(&source, "Patterns", &platform_name, &bv_name),
-                        adapts_dir: section_dir(&source, "Adapts", &platform_name, &bv_name),
-                        coding_dir: section_dir(&source, "Coding", &platform_name, &bv_name),
-                        freezeframe_dir: section_dir(
-                            &source,
-                            "FreezeFrame",
-                            &platform_name,
-                            &bv_name,
-                        ),
-                        basic_settings_dir: section_dir(
-                            &source,
-                            "BasicSettings",
-                            &platform_name,
-                            &bv_name,
-                        ),
-                        output_tests_dir: section_dir(
-                            &source,
-                            "OutputTests",
-                            &platform_name,
-                            &bv_name,
-                        ),
-                        services_dir: section_dir(&source, "Services", &platform_name, &bv_name),
+                        dirs: Section::ALL
+                            .iter()
+                            .filter_map(|&sec| {
+                                let rel = format!("{}/{platform_name}/{bv_name}", sec.dir());
+                                source.dir_exists(&rel).then_some((sec, rel))
+                            })
+                            .collect(),
                     },
                 );
             }
@@ -187,17 +204,62 @@ impl McdIndex {
 }
 
 impl BaseVariantIndex {
-    /// Load the Base-Variant measured-value table (`MWB_BV_*.json`).
-    /// `None` when this BV has no BV PIDs file indexed.
-    pub fn load_bv_pids(&self) -> Option<Result<Mwb, MwbError>> {
+    /// The directory this BV publishes `section` under, if any.
+    pub fn section_dir(&self, section: Section) -> Option<&str> {
+        self.dirs.get(&section).map(String::as_str)
+    }
+
+    /// Read and decode this BV's file for `section` matching ECU variant `ev`.
+    /// `None` when the section, or the variant's file in it, is absent.
+    fn load_ev<T: serde::de::DeserializeOwned>(
+        &self,
+        section: Section,
+        ev: &str,
+    ) -> Option<Result<T, SectionError>> {
+        let rel = find_ev_file(
+            &self.source,
+            self.section_dir(section),
+            section.prefix(),
+            ev,
+        )?;
+        Some(self.read(&rel))
+    }
+
+    /// Read and decode the one file in `section` whose stem starts with
+    /// `stem`. Found by scanning rather than by building `<stem><self.name>`:
+    /// a KWP/TP2.0 stub BV carries its UDS sibling's sections under its own
+    /// name, so the two would not match.
+    fn load_bv<T: serde::de::DeserializeOwned>(
+        &self,
+        section: Section,
+        stem: &str,
+    ) -> Option<Result<T, SectionError>> {
+        let dir = self.section_dir(section)?;
+        let (files, _) = self.source.list(dir);
+        let name = files
+            .into_iter()
+            .find(|n| data_file_stem(n).is_some_and(|s| s.starts_with(stem)))?;
+        Some(self.read(&format!("{dir}/{name}")))
+    }
+
+    fn read<T: serde::de::DeserializeOwned>(&self, rel: &str) -> Result<T, SectionError> {
+        let bytes = self.source.read(rel).map_err(|source| SectionError::Io {
+            path: rel.to_string(),
+            source,
+        })?;
+        decode::parse(&bytes, rel)
+    }
+
+    /// Load the Base-Variant measured-value table (`MWB_BV_*`).
+    pub fn load_bv_pids(&self) -> Option<Result<Mwb, SectionError>> {
         let rel = self.bv_pids_path.clone()?;
         Some(self.read_mwb(&rel))
     }
 
     /// Load an EV measured-value table by short name (e.g.
     /// `"EV_ECM00CSI01105E907309A_001"`).  Revision-tolerant: an EV reporting
-    /// `_001` still finds `MWB_EV_X_003.json` if that's all that's on disk.
-    pub fn load_ev_pids(&self, short_name: &str) -> Option<Result<Mwb, MwbError>> {
+    /// `_001` still finds `MWB_EV_X_003` if that is all that is on disk.
+    pub fn load_ev_pids(&self, short_name: &str) -> Option<Result<Mwb, SectionError>> {
         let rel = self.ev_pids_rel(short_name)?.to_string();
         Some(self.read_mwb(&rel))
     }
@@ -213,215 +275,107 @@ impl BaseVariantIndex {
             .map(|(_, v)| v.as_str())
     }
 
-    fn read_mwb(&self, rel: &str) -> Result<Mwb, MwbError> {
-        let bytes = self.source.read(rel).map_err(|source| MwbError::Io {
+    /// `Mwb` indexes its DIDs on the way in, so it does not go through `read`.
+    fn read_mwb(&self, rel: &str) -> Result<Mwb, SectionError> {
+        let bytes = self.source.read(rel).map_err(|source| SectionError::Io {
             path: rel.to_string(),
             source,
         })?;
         mwb::parse_mwb(&bytes, rel)
     }
 
-    /// All `PAT_*` ECU-variant patterns for this BV.  Parse errors on
-    /// individual files are logged and skipped (mirrors `load_patterns_for_bv`).
+    /// All `PAT_*` ECU-variant patterns for this BV. A file that fails to
+    /// load is logged and skipped — one bad pattern must not hide the rest.
     pub fn load_patterns(&self) -> Vec<EcuVariantPattern> {
-        let Some(dir) = self.patterns_dir.as_deref() else {
+        let Some(dir) = self.section_dir(Section::Patterns) else {
             return Vec::new();
         };
         let (files, _) = self.source.list(dir);
-        let mut out = Vec::new();
-        for name in files {
-            if !name.starts_with("PAT_") || data_file_stem(&name).is_none() {
-                continue;
-            }
-            let rel = format!("{dir}/{name}");
-            match self.source.read(&rel) {
-                Ok(bytes) => match patterns::parse_pattern(&bytes, &rel) {
-                    Ok(p) => out.push(p),
-                    Err(e) => tracing::warn!("pattern parse error in {rel}: {e}"),
-                },
-                Err(e) => tracing::warn!("pattern read error {rel}: {e}"),
-            }
-        }
-        out
-    }
-
-    /// Load this EV's DTC description table (`DTCDOP_VAGUDS_<short>`).
-    /// `None` when no matching file is indexed.
-    pub fn load_ev_dtcs(&self, short_name: &str) -> Option<Result<Vec<Dtc>, DtcError>> {
-        let rel = find_ev_file(
-            &self.source,
-            self.dtcs_dir.as_deref(),
-            "DTCDOP_VAGUDS_",
-            short_name,
-        )?;
-        let r = self
-            .source
-            .read(&rel)
-            .map_err(|source| DtcError::Io {
-                path: rel.clone(),
-                source,
+        files
+            .into_iter()
+            .filter(|n| n.starts_with(Section::Patterns.prefix()) && data_file_stem(n).is_some())
+            .filter_map(|name| match self.read(&format!("{dir}/{name}")) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    tracing::warn!("pattern load error: {e}");
+                    None
+                }
             })
-            .and_then(|b| dtcs::parse_dtc_text(&b, &rel));
-        Some(r)
+            .collect()
     }
 
-    /// Load this EV's adaptation records (`ADP_<short>`).
-    pub fn load_ev_adapts(&self, short_name: &str) -> Option<Result<Vec<DidDef>, DidRecordError>> {
-        let rel = find_ev_file(&self.source, self.adapts_dir.as_deref(), "ADP_", short_name)?;
-        Some(self.read_did_records(&rel))
+    /// This EV's DTC description table (`DTCDOP_VAGUDS_<short>`).
+    pub fn load_ev_dtcs(&self, ev: &str) -> Option<Result<Vec<Dtc>, SectionError>> {
+        self.load_ev(Section::Dtcs, ev)
     }
 
-    /// Load this EV's coding records (`VRC_<short>`).
-    pub fn load_ev_coding(&self, short_name: &str) -> Option<Result<Vec<DidDef>, DidRecordError>> {
-        let rel = find_ev_file(&self.source, self.coding_dir.as_deref(), "VRC_", short_name)?;
-        Some(self.read_did_records(&rel))
+    /// This EV's adaptation records (`ADP_<short>`).
+    pub fn load_ev_adapts(&self, ev: &str) -> Option<Result<Vec<DidDef>, SectionError>> {
+        self.load_ev(Section::Adapts, ev)
     }
 
-    fn read_did_records(&self, rel: &str) -> Result<Vec<DidDef>, DidRecordError> {
-        let bytes = self.source.read(rel).map_err(|source| DidRecordError::Io {
-            path: rel.to_string(),
-            source,
-        })?;
-        did_records::parse_did_records(&bytes, rel)
+    /// This EV's coding records (`VRC_<short>`).
+    pub fn load_ev_coding(&self, ev: &str) -> Option<Result<Vec<DidDef>, SectionError>> {
+        self.load_ev(Section::Coding, ev)
     }
 
-    /// Load this EV's freeze-frame schema catalog (`FF_<short>`).
+    /// This EV's Basic Settings catalog (`BS_<short>`).
+    pub fn load_ev_basic_settings(
+        &self,
+        ev: &str,
+    ) -> Option<Result<BasicSettingsFile, SectionError>> {
+        self.load_ev(Section::BasicSettings, ev)
+    }
+
+    /// This EV's Output Tests catalog (`OT_<short>`).
+    pub fn load_ev_output_tests(&self, ev: &str) -> Option<Result<OutputTestsFile, SectionError>> {
+        self.load_ev(Section::OutputTests, ev)
+    }
+
+    /// This base variant's diagnostic-service catalog (`SVC_<bv>`).
+    pub fn load_services(&self) -> Option<Result<ServicesFile, SectionError>> {
+        self.load_bv(Section::Services, Section::Services.prefix())
+    }
+
+    /// This ECU variant's own freeze-frame schema catalog (`FF_EV_*`).
     ///
-    /// `None` when this ECU variant has no `FF_EV_*` file of its own — which
-    /// is the common case, not the exception: `mcd-extract` only emits one
-    /// when the *variant's own* layer declares `MUX_DTCExtenDataRecor`, and
-    /// most variants inherit it from the base variant instead (the engine ECU
-    /// on VW37X has 858 variants and 37 `FF_EV_*` files).  Use
-    /// [`load_freezeframe`](Self::load_freezeframe) to pick up the base
-    /// variant's catalog in that case.
+    /// `None` is the common case, not the exception: `mcd-extract` only emits
+    /// one when the *variant's own* layer declares `MUX_DTCExtenDataRecor`,
+    /// and most variants inherit the base variant's instead (the engine ECU
+    /// on VW37X has 858 variants and 37 `FF_EV_*` files). Use
+    /// [`load_freezeframe`](Self::load_freezeframe) to pick that up.
     pub fn load_ev_freezeframe(
         &self,
-        short_name: &str,
-    ) -> Option<Result<FreezeFrameCatalog, FreezeFrameError>> {
-        let rel = find_ev_file(
-            &self.source,
-            self.freezeframe_dir.as_deref(),
-            "FF_",
-            short_name,
-        )?;
-        Some(self.read_freezeframe(&rel))
+        ev: &str,
+    ) -> Option<Result<FreezeFrameCatalog, SectionError>> {
+        Some(
+            self.load_ev::<Vec<FreezeFrameRecord>>(Section::FreezeFrame, ev)?
+                .map(|records| FreezeFrameCatalog { records }),
+        )
     }
 
-    /// Load the Base-Variant freeze-frame schema catalog (`FF_BV_*`).
-    ///
-    /// This is the inherited definition every ECU variant of the BV falls back
-    /// to, and it is a superset: on VW37X `BV_EnginContrModul1UDS` it carries
-    /// records `0x01`/`0x02`/`0x70`/`0x71` *and* the OBD ones (`0x91`–`0x93`)
-    /// that the per-EV files omit.
-    pub fn load_bv_freezeframe(&self) -> Option<Result<FreezeFrameCatalog, FreezeFrameError>> {
-        // Found by scanning for the `FF_BV_*` stem rather than by building
-        // `FF_<self.name>`: a KWP2000/TP2.0 stub BV carries its UDS sibling's
-        // section directories under its own name, so the two would not match.
-        let dir = self.freezeframe_dir.as_deref()?;
-        let (files, _) = self.source.list(dir);
-        let name = files
-            .into_iter()
-            .find(|n| data_file_stem(n).is_some_and(|s| s.starts_with("FF_BV_")))?;
-        Some(self.read_freezeframe(&format!("{dir}/{name}")))
+    /// The Base-Variant freeze-frame schema catalog (`FF_BV_*`) — a superset
+    /// of the per-EV files: on VW37X `BV_EnginContrModul1UDS` it carries
+    /// records `0x01`/`0x02`/`0x70`/`0x71` *and* the OBD `0x91`-`0x93` group
+    /// the per-EV files omit.
+    pub fn load_bv_freezeframe(&self) -> Option<Result<FreezeFrameCatalog, SectionError>> {
+        Some(
+            self.load_bv::<Vec<FreezeFrameRecord>>(Section::FreezeFrame, "FF_BV_")?
+                .map(|records| FreezeFrameCatalog { records }),
+        )
     }
 
-    /// The freeze-frame catalog to decode `0x19 0x06` responses with: this ECU
-    /// variant's own, else the base variant's inherited one.  `None` only when
-    /// the BV has no freeze-frame data at all.
+    /// The catalog to decode `0x19 0x06` responses with: this ECU variant's
+    /// own, else the base variant's inherited one. `None` only when the BV
+    /// has no freeze-frame data at all.
     pub fn load_freezeframe(
         &self,
         short_name: Option<&str>,
-    ) -> Option<Result<FreezeFrameCatalog, FreezeFrameError>> {
+    ) -> Option<Result<FreezeFrameCatalog, SectionError>> {
         short_name
             .and_then(|ev| self.load_ev_freezeframe(ev))
             .or_else(|| self.load_bv_freezeframe())
     }
-
-    fn read_freezeframe(&self, rel: &str) -> Result<FreezeFrameCatalog, FreezeFrameError> {
-        let bytes = self
-            .source
-            .read(rel)
-            .map_err(|source| FreezeFrameError::Io {
-                path: rel.to_string(),
-                source,
-            })?;
-        freezeframe::parse_freezeframe(&bytes, rel).map_err(|source| FreezeFrameError::Parse {
-            path: rel.to_string(),
-            source,
-        })
-    }
-
-    /// Load this EV's Basic Settings catalog (`BS_<short>`).
-    pub fn load_ev_basic_settings(
-        &self,
-        short_name: &str,
-    ) -> Option<Result<BasicSettingsFile, basic_settings::LoadError>> {
-        let rel = find_ev_file(
-            &self.source,
-            self.basic_settings_dir.as_deref(),
-            "BS_",
-            short_name,
-        )?;
-        let r = self
-            .source
-            .read(&rel)
-            .map_err(|source| basic_settings::LoadError::Io {
-                path: rel.clone(),
-                source,
-            })
-            .and_then(|b| basic_settings::parse_basic_settings(&b, &rel));
-        Some(r)
-    }
-
-    /// Load this EV's Output Tests catalog (`OT_<short>`).
-    pub fn load_ev_output_tests(
-        &self,
-        short_name: &str,
-    ) -> Option<Result<OutputTestsFile, output_tests::LoadError>> {
-        let rel = find_ev_file(
-            &self.source,
-            self.output_tests_dir.as_deref(),
-            "OT_",
-            short_name,
-        )?;
-        let r = self
-            .source
-            .read(&rel)
-            .map_err(|source| output_tests::LoadError::Io {
-                path: rel.clone(),
-                source,
-            })
-            .and_then(|b| output_tests::parse_output_tests(&b, &rel));
-        Some(r)
-    }
-
-    /// Load this base variant's diagnostic-service catalog (`SVC_<bv>`).
-    ///
-    /// Found by scanning for the `SVC_` stem: a KWP2000/TP2.0 stub BV carries
-    /// its UDS sibling's section directories under its own name.
-    pub fn load_services(&self) -> Option<Result<ServicesFile, services::LoadError>> {
-        let dir = self.services_dir.as_deref()?;
-        let (files, _) = self.source.list(dir);
-        let name = files
-            .into_iter()
-            .find(|n| data_file_stem(n).is_some_and(|s| s.starts_with("SVC_")))?;
-        let rel = format!("{dir}/{name}");
-        let r = self
-            .source
-            .read(&rel)
-            .map_err(|source| services::LoadError::Io {
-                path: rel.clone(),
-                source,
-            })
-            .and_then(|b| services::parse_services(&b, &rel));
-        Some(r)
-    }
-}
-
-/// `<section>/<platform>/<bv>` when that directory exists in `source`.
-fn section_dir(source: &McdSource, section: &str, platform: &str, bv: &str) -> Option<String> {
-    let rel = format!("{section}/{platform}/{bv}");
-    source.dir_exists(&rel).then_some(rel)
 }
 
 /// Strip a recognised section-file extension (`.json` or `.postcard`),

@@ -9,24 +9,10 @@
 //! [`FreezeFrameCatalog::lookup`] picks the entry whose
 //! `[lower_limit, upper_limit]` range covers a requested record id.
 
-use std::fs;
-use std::path::Path;
-
-use crate::decode::{decode, DecodeError};
+use crate::decode::{self, SectionError};
 // Re-exported so the historical `crate::freezeframe::FreezeFrameRecord` path
 // keeps resolving; the type itself lives in the shared `mcd-schema` crate.
 pub use crate::model::FreezeFrameRecord;
-
-#[derive(Debug, thiserror::Error)]
-pub enum FreezeFrameError {
-    #[error("I/O error reading {path}: {source}")]
-    Io {
-        path: String,
-        source: std::io::Error,
-    },
-    #[error("parse error in {path}: {source}")]
-    Parse { path: String, source: DecodeError },
-}
 
 /// A freeze-frame schema catalog — the records of one `FF_*.json`, plus a
 /// record-id range lookup.
@@ -45,23 +31,10 @@ impl FreezeFrameCatalog {
     }
 }
 
-/// Read a single `FF_EV_*` file (JSON or postcard).
-pub fn load_freezeframe_file(path: &Path) -> Result<FreezeFrameCatalog, FreezeFrameError> {
-    let display = path.display().to_string();
-    let bytes = fs::read(path).map_err(|e| FreezeFrameError::Io {
-        path: display.clone(),
-        source: e,
-    })?;
-    parse_freezeframe(&bytes, &display).map_err(|source| FreezeFrameError::Parse {
-        path: display,
-        source,
-    })
-}
-
 /// Parse `FF_*` bytes that were already read (e.g. from a ZIP archive).
 /// `label` selects the format by extension (see [`crate::decode`]).
-pub fn parse_freezeframe(bytes: &[u8], label: &str) -> Result<FreezeFrameCatalog, DecodeError> {
-    let records: Vec<FreezeFrameRecord> = decode(bytes, label)?;
+pub fn parse_freezeframe(bytes: &[u8], label: &str) -> Result<FreezeFrameCatalog, SectionError> {
+    let records: Vec<FreezeFrameRecord> = decode::parse(bytes, label)?;
     Ok(FreezeFrameCatalog { records })
 }
 

@@ -37,7 +37,7 @@ pub fn connect(state: &mut State) -> Task<Message> {
     // Resolve CAN addresses synchronously so they appear in the log line
     // below; the first scan is a brief file-system hit, cached afterwards.
     let addr = resolve_addresses(state);
-    state.status = Status::Connecting;
+    state.status = Status::CONNECTING;
     let route = match (&interface, addr.doip) {
         (Interface::DoIp { .. }, Some(d)) => {
             format!(

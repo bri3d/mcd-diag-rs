@@ -15,10 +15,8 @@
 //!    load the matching EV file and overlay it on top of the BV.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
 
-use crate::decode::{decode, DecodeError};
+use crate::decode::{self, SectionError};
 use crate::model::DidDef;
 
 /// An indexed view of a single `MWB_*.json` file.
@@ -38,35 +36,11 @@ impl Mwb {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum MwbError {
-    #[error("I/O error reading {path}: {source}")]
-    Io {
-        path: String,
-        source: std::io::Error,
-    },
-    #[error("parse error in {path}: {source}")]
-    Parse { path: String, source: DecodeError },
-}
-
-/// Read and parse a single `MWB_*` file from disk (JSON or postcard).
-pub fn load_mwb_file(path: &Path) -> Result<Mwb, MwbError> {
-    let display = path.display().to_string();
-    let bytes = fs::read(path).map_err(|e| MwbError::Io {
-        path: display.clone(),
-        source: e,
-    })?;
-    parse_mwb(&bytes, &display)
-}
-
 /// Parse `MWB_*` bytes that were already read (e.g. from a ZIP archive).
 /// `label` selects the format by extension (see [`crate::decode`]) and is
 /// used for error messages and `Mwb::source_path`.
-pub fn parse_mwb(bytes: &[u8], label: &str) -> Result<Mwb, MwbError> {
-    let dids: Vec<DidDef> = decode(bytes, label).map_err(|source| MwbError::Parse {
-        path: label.to_string(),
-        source,
-    })?;
+pub fn parse_mwb(bytes: &[u8], label: &str) -> Result<Mwb, SectionError> {
+    let dids: Vec<DidDef> = decode::parse(bytes, label)?;
     let mut map = BTreeMap::new();
     for d in dids {
         map.insert(d.did_u16(), d);

@@ -25,7 +25,7 @@ use mcd_flash::{
 use crate::fingerprint::{flash_fingerprint, flash_fingerprint_summary};
 use crate::message::Message;
 use crate::state::{FlashCandidate, FlashGate, FlashRunState, InterfaceKind, State, Status};
-use crate::util::hex_bytes;
+use mcd_db::encode::hex_bytes;
 
 // ─── Loading ────────────────────────────────────────────────────────────────
 
@@ -195,7 +195,7 @@ pub fn validate(state: &State, candidate: &FlashCandidate) -> Validation {
         );
     }
 
-    if !state.flash_options.check_idents && !plan.expected_idents.is_empty() {
+    if !state.flash_options.exec.check_idents && !plan.expected_idents.is_empty() {
         v.warnings.push(
             "ident checking is off — the container's EXPECTED-IDENTs will not be read \
              back off the ECU before programming"
@@ -453,45 +453,17 @@ fn idents_section<'a>(state: &'a State, plan: &'a FlashPlan) -> Element<'a, Mess
 
 fn options_section(state: &State) -> Element<'_, Message> {
     let o = &state.flash_options;
-    let gate = |label: &'static str, which: FlashGate, value: bool| {
-        checkbox(value)
-            .label(label)
-            .size(15)
-            .text_size(12)
-            .on_toggle(move |v| Message::FlashGateToggled(which, v))
-    };
-    column![
-        text("Options").size(14),
-        gate(
-            "Check EXPECTED-IDENTs before programming",
-            FlashGate::Idents,
-            o.check_idents
-        ),
-        gate(
-            "Run checkProgrammingPreconditions",
-            FlashGate::Preconditions,
-            o.check_preconditions
-        ),
-        gate(
-            "Run checkProgrammingDependencies",
-            FlashGate::Dependencies,
-            o.check_dependencies
-        ),
-        gate(
-            "Quiet the bus while programming (ControlDTCSetting / CommunicationControl)",
-            FlashGate::QuietTheBus,
-            o.quiet_the_bus
-        ),
-        gate(
-            "Clear emission DTCs (OBD $04) if the readiness code blocks programming",
-            FlashGate::ClearEmissionDtcs,
-            o.clear_emission_dtcs
-        ),
-        gate(
-            "Reset the module when the flash finishes",
-            FlashGate::ResetAfter,
-            o.reset_after
-        ),
+    let mut col = column![text("Options").size(14)].spacing(4);
+    for gate in FlashGate::ALL {
+        col = col.push(
+            checkbox(gate.flag(&o.exec))
+                .label(gate.label())
+                .size(15)
+                .text_size(12)
+                .on_toggle(move |v| Message::FlashGateToggled(gate, v)),
+        );
+    }
+    col.push(
         row![
             text("SecurityAccess level (hex):")
                 .width(Length::Fixed(220.0))
@@ -503,8 +475,7 @@ fn options_section(state: &State) -> Element<'_, Message> {
         ]
         .spacing(6)
         .align_y(Alignment::Center),
-    ]
-    .spacing(4)
+    )
     .into()
 }
 
@@ -737,7 +708,7 @@ pub fn start_flash(state: &mut State) -> Task<Message> {
     };
     let mut options = state.flash_options.to_exec();
     options.fingerprint = fingerprint;
-    state.status = Status::Flashing;
+    state.status = Status::FLASHING;
     state.flash_run = FlashRunState::Running {
         phase: "Starting…".into(),
         sent: 0,

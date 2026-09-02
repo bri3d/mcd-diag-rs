@@ -8,6 +8,7 @@
 //! show partial data.
 
 use crate::model::{CompuScale, Dop, LeafDop, Parameter, Structure};
+use crate::scalar;
 
 // ─── Decoded value ──────────────────────────────────────────────────────────
 
@@ -386,20 +387,14 @@ fn decode_parameter(
 }
 
 fn mux_case_matches(c: &crate::model::MuxCase, key: i64) -> bool {
-    let lo = c.lower_limit.as_deref().and_then(serde_value_as_i64);
-    let hi = c.upper_limit.as_deref().and_then(serde_value_as_i64);
+    let lo = c.lower_limit.as_deref().and_then(scalar::json_i64);
+    let hi = c.upper_limit.as_deref().and_then(scalar::json_i64);
     match (lo, hi) {
         (Some(l), Some(h)) => key >= l && key <= h,
         (Some(l), None) => key == l,
         (None, Some(h)) => key == h,
         _ => false,
     }
-}
-
-fn serde_value_as_i64(v: &serde_json::Value) -> Option<i64> {
-    v.as_i64()
-        .or_else(|| v.as_u64().map(|u| u as i64))
-        .or_else(|| v.as_f64().map(|f| f as i64))
 }
 
 // ─── Leaf DOP decode ────────────────────────────────────────────────────────
@@ -452,12 +447,18 @@ fn decode_leaf(dop: &LeafDop, data: &[u8], byte_pos: u32, bit_pos: u32) -> Decod
     };
 
     // Extract the raw integer.
-    let raw = match extract_bits(data, byte_pos, bit_pos, bit_length, dop.is_big_endian()) {
+    let raw = match scalar::read_bits(
+        data,
+        byte_pos as usize,
+        bit_pos,
+        bit_length,
+        dop.is_big_endian(),
+    ) {
         Ok(v) => v,
         Err(e) => return DecodedValue::Error(e),
     };
 
-    // Apply bit_mask if present (already implicit in extract_bits for narrow
+    // Apply bit_mask if present (already implicit in read_bits for narrow
     // fields, but MCD sometimes specifies a mask wider than bit_length —
     // honour it for safety).
     let raw = if let Some(mask_hex) = dop.bit_mask.as_deref() {
@@ -531,36 +532,14 @@ fn apply_compu(dop: &LeafDop, signed: i64, raw: u64) -> DecodedValue {
 }
 
 fn scale_matches(scale: &CompuScale, v: i64) -> bool {
-    let lo = scale_limit_i64(&scale.lower_limit);
-    let hi = scale_limit_i64(&scale.upper_limit);
+    let lo = scalar::json_i64(&scale.lower_limit);
+    let hi = scalar::json_i64(&scale.upper_limit);
     match (lo, hi) {
         (Some(l), Some(h)) => v >= l && v <= h,
         (Some(l), None) => v == l,
         (None, Some(h)) => v == h,
         _ => false,
     }
-}
-
-/// A TEXTTABLE `compu_scale` limit as an `i64`.
-///
-/// A numeric coded value arrives as a JSON number.  An `A_BYTEFIELD` coded
-/// value — e.g. the 24-bit "VW Common Control State" TEXTTABLE whose options
-/// are `"000000"` / `"FFFFFF"` — is emitted by the extractor's `bytes_hex` as
-/// a separator-free hex *string*; parse that as a big-endian integer so it
-/// compares against the value `extract_bits` decoded.
-fn scale_limit_i64(v: &serde_json::Value) -> Option<i64> {
-    if let Some(i) = v.as_i64() {
-        return Some(i);
-    }
-    if let Some(u) = v.as_u64() {
-        return Some(u as i64);
-    }
-    let s = v.as_str()?.trim();
-    let hex = s
-        .strip_prefix("0x")
-        .or_else(|| s.strip_prefix("0X"))
-        .unwrap_or(s);
-    u64::from_str_radix(hex, 16).ok().map(|u| u as i64)
 }
 
 /// Linear formula evaluator for the narrow grammar the dump emits:
@@ -673,53 +652,6 @@ fn split_at_top_op(s: &str, op: char) -> Option<(&str, &str)> {
 
 // ─── Bit-field extraction ───────────────────────────────────────────────────
 
-fn extract_bits(
-    data: &[u8],
-    byte_pos: u32,
-    bit_pos: u32,
-    bit_length: u32,
-    big_endian: bool,
-) -> Result<u64, String> {
-    if bit_length == 0 || bit_length > 64 {
-        return Err(format!("invalid bit_length {bit_length}"));
-    }
-    // Determine the inclusive byte range we need.
-    let byte_start = byte_pos as usize;
-    let total_bits = bit_pos as usize + bit_length as usize;
-    let byte_end = byte_start + total_bits.div_ceil(8); // exclusive
-    if byte_end > data.len() {
-        return Err(format!(
-            "out of range: need bytes {byte_start}..{byte_end}, payload is {}",
-            data.len()
-        ));
-    }
-    let slice = &data[byte_start..byte_end];
-    let raw = if big_endian {
-        let mut acc: u64 = 0;
-        for &b in slice {
-            acc = (acc << 8) | (b as u64);
-        }
-        acc
-    } else {
-        let mut acc: u64 = 0;
-        for &b in slice.iter().rev() {
-            acc = (acc << 8) | (b as u64);
-        }
-        acc
-    };
-    // `bit_pos` is the LSB offset within the assembled raw value — that's
-    // how the MWB dumps use it for sub-byte fields (verified against the
-    // bit_mask values: a 1-bit field at bit_pos=4 with mask=0x01 means
-    // "bit 4, LSB-first").  Byte-aligned fields always have bit_pos=0.
-    let shift = bit_pos as usize;
-    let mask = if bit_length == 64 {
-        u64::MAX
-    } else {
-        (1u64 << bit_length) - 1
-    };
-    Ok((raw >> shift) & mask)
-}
-
 fn sign_extend(raw: u64, bits: u32) -> i64 {
     if bits == 0 || bits >= 64 {
         return raw as i64;
@@ -738,29 +670,6 @@ fn sign_extend(raw: u64, bits: u32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn extract_byte_aligned_be() {
-        // bytes: [0xDE, 0xAD, 0xBE, 0xEF]; read u16 @ byte 1
-        let v = extract_bits(&[0xDE, 0xAD, 0xBE, 0xEF], 1, 0, 16, true).unwrap();
-        assert_eq!(v, 0xADBE);
-    }
-
-    #[test]
-    fn extract_byte_aligned_le() {
-        let v = extract_bits(&[0xDE, 0xAD, 0xBE, 0xEF], 1, 0, 16, false).unwrap();
-        assert_eq!(v, 0xBEAD);
-    }
-
-    #[test]
-    fn extract_subbyte() {
-        // Byte 0 = 0b1010_1100, take 4 bits starting at LSB → 0b1100 = 0xC.
-        let v = extract_bits(&[0b1010_1100], 0, 0, 4, true).unwrap();
-        assert_eq!(v, 0xC);
-        // Take bits [3..7) → 0b0101 = 0x5.
-        let v = extract_bits(&[0b1010_1100], 0, 4, 4, true).unwrap();
-        assert_eq!(v, 0xA);
-    }
 
     #[test]
     fn linear_formula() {

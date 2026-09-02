@@ -18,7 +18,7 @@ use mcd_flash::Progress;
 use mcd_schema::ServicesFile;
 
 use crate::state::{
-    DoIpEntity, DtcFilter, FlashCandidate, FlashGate, InterfaceKind, RecordKind, Tab,
+    Catalog, DoIpEntity, DtcFilter, FlashCandidate, FlashGate, InterfaceKind, RecordKind, Tab,
 };
 
 #[derive(Debug, Clone)]
@@ -50,7 +50,15 @@ pub enum Message {
     /// The list/detail split divider was dragged.
     PaneResized(pane_grid::ResizeEvent),
 
-    DidSelected(u16),
+    // ── Shared list/detail controls, one arm per catalog ──
+    /// A catalog's list filter changed.
+    FilterChanged(Catalog, String),
+    /// An entry was picked in a catalog's list.
+    Selected(Catalog, u32),
+    /// One editable parameter of a catalog's selection changed, by index
+    /// within the selection's structure.
+    InputChanged(Catalog, usize, String),
+
     ReadDid(u16),
     DidReadResult(Result<DidReadOutcome, String>),
 
@@ -70,15 +78,9 @@ pub enum Message {
         reconnect: bool,
     },
 
-    DidFilterChanged(String),
-
-    AdaptFilterChanged(String),
-    AdaptSelected(u32),
     ReadAdapt(u32),
     AdaptReadResult(Result<RecordReadOutcome, String>),
 
-    CodingFilterChanged(String),
-    CodingSelected(u32),
     ReadCoding(u32),
     CodingReadResult(Result<RecordReadOutcome, String>),
 
@@ -94,12 +96,6 @@ pub enum Message {
     },
 
     // ── Adapt / Coding write ──
-    /// A record's `VALUE` parameter input field changed.
-    RecordInputChanged {
-        kind: RecordKind,
-        param_index: usize,
-        value: String,
-    },
     /// The workshop / repair-shop code (DID 0xF198) hex field changed.
     WorkshopCodeChanged(String),
     /// "Write…" pressed — encode the edits and stage them for confirmation.
@@ -120,13 +116,6 @@ pub enum Message {
         result: Result<Vec<u8>, String>,
     },
 
-    BsFilterChanged(String),
-    RoutineSelected(u32),
-    /// A `VALUE` request parameter's input field changed.
-    RoutineInputChanged {
-        param_index: usize,
-        value: String,
-    },
     StartRoutine(u32),
     StopRoutine(u32),
     /// Subscription tick — polls the basic-setting status if `polling_rid` is set.
@@ -136,13 +125,6 @@ pub enum Message {
     RoutineResultsTick(Result<Option<Vec<u8>>, String>),
 
     // ── Output Tests ──
-    OtFilterChanged(String),
-    OutputTestSelected(u32),
-    /// An IO-control-data parameter's input field changed.
-    OtInputChanged {
-        param_index: usize,
-        value: String,
-    },
     /// "Run" pressed — encode the IO-control-data and send 0x2F …03.
     RunOutputTest(u32),
     /// "Stop" pressed — send 0x2F …00 (returnControlToECU).
@@ -157,7 +139,6 @@ pub enum Message {
     InstallationListResult(Result<BTreeMap<u16, Vec<u8>>, String>),
     /// Show every node the database knows, not just the installed ones.
     InstallShowAllToggled(bool),
-    InstallFilterChanged(String),
     /// A row's "Connect" pressed — switch the selected base variant to the
     /// module that node names and reconnect to it.
     ConnectToBaseVariant(String),
@@ -189,6 +170,8 @@ pub enum Message {
     Trace(String),
     /// The "Protocol log" checkbox.
     TraceToggled(bool),
+    /// The "Log" checkbox — shows or hides the log pane.
+    ShowLogToggled(bool),
 }
 
 /// Result of connecting + reading identification, plus the MCD database

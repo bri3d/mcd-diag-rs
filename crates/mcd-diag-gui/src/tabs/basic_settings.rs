@@ -12,12 +12,12 @@ use mcd_db::encode::encode_option_record;
 
 use crate::fingerprint::{fingerprint_summary, fingerprint_writes};
 use crate::message::Message;
-use crate::state::{RoutineRunState, State};
-use crate::util::hex_bytes;
+use crate::state::{Catalog, RoutineRunState, State};
 use crate::widgets::{
     decoded_table, filter_bar, list_detail_tab, list_pane, security_login_row, value_input_rows,
     workshop_code_row, ListEntry,
 };
+use mcd_db::encode::hex_bytes;
 
 // ─── View ───────────────────────────────────────────────────────────────────
 
@@ -30,38 +30,21 @@ pub fn view(state: &State) -> Element<'_, Message> {
         .into();
     };
 
-    let filter_lc = state.bs_filter.to_lowercase();
+    let tab = state.catalog(Catalog::BasicSettings);
+    let filter_lc = tab.filter.to_lowercase();
 
     let build_list = move || {
         let entries = bs
             .routines
             .iter()
-            .map(|r| ListEntry {
-                haystack: format!(
-                    "{} {} 0x{:04X}",
-                    r.long_name.as_deref().unwrap_or(""),
-                    r.name,
-                    r.rid
-                )
-                .to_lowercase(),
-                // Primary line: the descriptive routine name (matches the
-                // detail header). Secondary line: the STRUC long name, which
-                // is often generic — show both so neither is hidden.
-                label: format!("0x{:04X}  {}", r.rid, r.name),
-                sublabel: r
-                    .long_name
-                    .as_deref()
-                    .filter(|s| !s.is_empty() && *s != r.name)
-                    .map(str::to_string),
-                hint: format!(
-                    "0x{:04X}  {}\n{}",
+            .map(|r| {
+                ListEntry::for_record(
                     r.rid,
-                    r.long_name.as_deref().unwrap_or(""),
-                    r.name,
-                ),
-                selected: Some(r.rid) == state.selected_routine,
-                select: Message::RoutineSelected(r.rid),
-                read: None,
+                    &r.name,
+                    r.long_name.as_deref(),
+                    Message::Selected(Catalog::BasicSettings, r.rid),
+                )
+                .selected(tab.selected == Some(r.rid))
             })
             .collect();
         list_pane(
@@ -71,18 +54,14 @@ pub fn view(state: &State) -> Element<'_, Message> {
             "(no routines extracted for this variant)",
         )
     };
-    let build_detail = move || match state.selected_routine {
+    let build_detail = move || match tab.selected {
         Some(rid) => routine_detail_view(state, rid),
         None => text("(pick a routine to inspect or execute)").into(),
     };
 
     list_detail_tab(
         &state.split,
-        filter_bar(
-            "name or RID hex",
-            &state.bs_filter,
-            Message::BsFilterChanged,
-        ),
+        filter_bar("name or RID hex", Catalog::BasicSettings, state),
         build_list,
         build_detail,
     )
@@ -102,11 +81,8 @@ fn routine_detail_view(state: &State, rid: u32) -> Element<'_, Message> {
     // One input widget per VALUE request parameter (`value_input_for` skips
     // CODED-CONST / RESERVED).
     if let Some(req) = routine.request.as_ref() {
-        for w in value_input_rows(req, &state.routine_inputs, |idx, value| {
-            Message::RoutineInputChanged {
-                param_index: idx,
-                value,
-            }
+        for w in value_input_rows(req, &state.basic_settings.inputs, |idx, value| {
+            Message::InputChanged(Catalog::BasicSettings, idx, value)
         }) {
             col = col.push(w);
         }
@@ -115,7 +91,7 @@ fn routine_detail_view(state: &State, rid: u32) -> Element<'_, Message> {
     // Eligibility + option-record preview.
     let (eligible, option_hint): (bool, String) = match routine.request.as_ref() {
         None => (true, "(no option record)".into()),
-        Some(s) => match encode_option_record(s, &state.routine_inputs) {
+        Some(s) => match encode_option_record(s, &state.basic_settings.inputs) {
             // An empty struct, or one whose only parameters are the database's
             // empty `DOP_BYTEFIELDEmpty` placeholder, carries no option bytes.
             Ok(None) => (true, "(no option record)".into()),
@@ -146,13 +122,13 @@ fn routine_detail_view(state: &State, rid: u32) -> Element<'_, Message> {
     col = col.push(row![start_btn, stop_btn].spacing(6));
     col = col.push(text(format!("State: {}", state.routine_run_state.label())).size(12));
 
-    if let Some(raw) = state.routine_decode_raw.as_ref() {
+    if let Some(raw) = state.basic_settings.decode_raw.as_ref() {
         col = col.push(rule::horizontal(1));
         col = col.push(text(format!("Raw ({} bytes): {}", raw.len(), hex_bytes(raw))).size(12));
     }
-    if !state.routine_decode.is_empty() {
+    if !state.basic_settings.decode.is_empty() {
         col = col.push(rule::horizontal(1));
-        col = col.push(decoded_table(&state.routine_decode, 12.0));
+        col = col.push(decoded_table(&state.basic_settings.decode, 12.0));
     }
     scrollable(col)
         .width(Length::Fill)
@@ -188,7 +164,7 @@ pub fn start_routine(state: &mut State, rid: u32) -> Task<Message> {
         return Task::none();
     }
     let option = match routine.request.as_ref() {
-        Some(s) => match encode_option_record(s, &state.routine_inputs) {
+        Some(s) => match encode_option_record(s, &state.basic_settings.inputs) {
             Ok(v) => v,
             Err(e) => {
                 state.routine_run_state = RoutineRunState::Error(e.clone());
@@ -217,8 +193,8 @@ pub fn start_routine(state: &mut State, rid: u32) -> Task<Message> {
     let login = state.login.code();
     state.polling_rid = Some(rid);
     state.routine_run_state = RoutineRunState::Starting;
-    state.routine_decode.clear();
-    state.routine_decode_raw = None;
+    state.basic_settings.decode.clear();
+    state.basic_settings.decode_raw = None;
     let hex_opt = option
         .as_deref()
         .map_or_else(|| "(none)".to_string(), hex_bytes);
@@ -320,8 +296,8 @@ pub fn handle_routine_results(
             // Byte 0 of the DID 0x0102 read is the status; polling stops once
             // the finished bit is set.
             let bytes = payload.unwrap_or_default();
-            state.routine_decode.clear();
-            state.routine_decode_raw = Some(bytes.clone());
+            state.basic_settings.decode.clear();
+            state.basic_settings.decode_raw = Some(bytes.clone());
             let status = bytes.first().copied().unwrap_or(0);
             let label = basic_setting_status_label(status);
             if status & BASIC_SETTING_FINISHED_MASK != 0 {
@@ -344,12 +320,12 @@ pub fn handle_routine_results(
 }
 
 fn decode_routine_result(state: &mut State, bytes: &[u8]) {
-    state.routine_decode_raw = Some(bytes.to_vec());
-    state.routine_decode.clear();
+    state.basic_settings.decode_raw = Some(bytes.to_vec());
+    state.basic_settings.decode.clear();
     let Some(routine) = state.selected_routine_def() else {
         return;
     };
     if let Some(result_struct) = routine.result.as_ref() {
-        state.routine_decode = decode_structure_into(result_struct, bytes);
+        state.basic_settings.decode = decode_structure_into(result_struct, bytes);
     }
 }

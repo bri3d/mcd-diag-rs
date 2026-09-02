@@ -20,6 +20,7 @@
 //! bytes but emits `Error` rows when a field runs past the payload.
 
 use crate::model::{Dop, LeafDop, Parameter, Structure};
+use crate::scalar;
 
 /// Byte length assumed for a variable-length leaf (string / byte-field
 /// with no fixed `bit_length`).
@@ -56,10 +57,8 @@ fn structure_len(s: &Structure) -> usize {
 fn param_end(p: &Parameter) -> usize {
     let bp = p.byte_position.unwrap_or(0) as usize;
     match &p.dop {
-        Some(Dop::Leaf(l)) => match l.bit_length {
-            Some(bits) => bp + (p.bit_position as usize + bits as usize).div_ceil(8),
-            None => bp + SAMPLE_VAR_LEN,
-        },
+        // A variable-length leaf has no declared extent; reserve a sample.
+        Some(Dop::Leaf(_)) => scalar::leaf_end(p).unwrap_or(bp + SAMPLE_VAR_LEN),
         Some(Dop::Structure(inner)) => bp + structure_len(inner),
         Some(
             d @ (Dop::EndOfPdu { .. }
@@ -164,61 +163,51 @@ fn write_leaf_default(
         return;
     }
 
-    let Some(bits) = leaf.bit_length else { return };
-    if bits == 0 || bits > 64 {
-        return;
-    }
-    let Some(raw) = json_as_u64(value) else {
+    // Best effort: a default that does not fit is simply left zero.
+    let (Some(bits), Some(raw)) = (
+        leaf.bit_length,
+        crate::encode::coded_from_scalar(leaf, value),
+    ) else {
         return;
     };
-
-    let nbytes = (bit_position as usize + bits as usize).div_ceil(8);
-    if bp + nbytes > buf.len() {
-        return;
-    }
-    let mask = if bits >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << bits) - 1
-    };
-    let v = (raw & mask) << bit_position as usize;
-    let region = &mut buf[bp..bp + nbytes];
-    if leaf.is_big_endian() {
-        for (i, byte) in region.iter_mut().enumerate() {
-            let shift = (nbytes - 1 - i) * 8;
-            *byte |= ((v >> shift) & 0xFF) as u8;
-        }
-    } else {
-        for (i, byte) in region.iter_mut().enumerate() {
-            *byte |= ((v >> (i * 8)) & 0xFF) as u8;
-        }
-    }
+    let _ = scalar::write_bits(buf, bp, bit_position, bits, leaf.is_big_endian(), raw);
 }
-
-/// Coerce a JSON scalar (number, or numeric string with optional `0x`) to
-/// `u64` — `CODED-CONST` defaults arrive either way depending on the dump.
-fn json_as_u64(v: &serde_json::Value) -> Option<u64> {
-    if let Some(n) = v.as_u64() {
-        return Some(n);
-    }
-    if let Some(i) = v.as_i64() {
-        return Some(i as u64);
-    }
-    if let Some(s) = v.as_str() {
-        let s = s.trim();
-        if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-            return u64::from_str_radix(hex, 16).ok();
-        }
-        return s.parse::<u64>().ok();
-    }
-    None
-}
-
-// ─── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An `A_UNICODE2STRING` default names a TEXTTABLE option, even when it
+    /// looks like a number — `"100"` is the label of a scale, not decimal 100.
+    #[test]
+    fn a_numeric_looking_default_is_resolved_as_a_label() {
+        let s: Structure = serde_json::from_value(serde_json::json!({
+            "long_name": "t",
+            "byte_size": 1,
+            "parameters": [{
+                "long_name": "level",
+                "byte_position": 0,
+                "bit_position": 0,
+                "parameter_type": "VALUE",
+                "default_value": { "data_type": "A_UNICODE2STRING", "value": "100" },
+                "dop": {
+                    "type": "DOP",
+                    "coded_base_data_type": "A_UINT32",
+                    "diag_coded_type": "STANDARD-LENGTH-TYPE",
+                    "bit_length": 8,
+                    "endianness": "big",
+                    "physical_base_data_type": "A-UNICODE2STRING",
+                    "compu_category": "TEXTTABLE",
+                    "compu_scales": [
+                        { "lower_limit": 3, "upper_limit": 3, "long_name": "100" },
+                        { "lower_limit": 4, "upper_limit": 4, "long_name": "50" }
+                    ]
+                }
+            }]
+        }))
+        .unwrap();
+        assert_eq!(synth_structure(&s), vec![3]);
+    }
 
     #[test]
     fn fixed_structure_uses_byte_size() {

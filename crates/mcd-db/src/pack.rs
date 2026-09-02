@@ -20,11 +20,6 @@ use rayon::prelude::*;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::model::{
-    BasicSettingsFile, DidDef, Dtc, EcuVariantPattern, FreezeFrameRecord, OutputTestsFile,
-    RoutingTable, ServicesFile,
-};
-
 /// Sections copied into the ZIP — everything the GUI reads at runtime.
 /// `Projects/`, `HSQLDB/` and `DTCs no trans/` are deliberately omitted.
 pub const SECTIONS: &[&str] = &[
@@ -137,7 +132,8 @@ pub fn pack_data(
         input_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
 
         let packed = match format {
-            Format::Postcard => transcode(job.section, &job.name, &bytes),
+            Format::Postcard => transcode(job.section, &job.name, &bytes)
+                .map_err(|e| format!("{}: {e}", job.entry_rel))?,
             Format::Json => None,
         };
         let (name, payload) = match packed {
@@ -258,40 +254,26 @@ fn postcard_entry_name(json_rel: &str) -> String {
 }
 
 /// Transcode a recognised JSON section file to postcard bytes.
-fn transcode(section: &str, name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
-    let stem = name.strip_suffix(".json")?;
+///
+/// `Ok(None)` means the file is not a section file at all (`HSQLDB/`
+/// leftovers, a stray README) and is copied verbatim. A file whose name *does*
+/// name a section but will not deserialise is a schema mismatch between
+/// `mcd-extract` and `mcd-schema` — always a bug, so it fails the pack rather
+/// than silently shipping as JSON, which produces a ZIP that still loads.
+fn transcode(section: &str, name: &str, bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let Some(stem) = name.strip_suffix(".json") else {
+        return Ok(None);
+    };
 
     macro_rules! pc {
         ($t:ty) => {{
-            match crate::decode::decode::<$t>(bytes, name) {
-                Ok(value) => match postcard::to_stdvec(&value) {
-                    Ok(packed) => Some(packed),
-                    Err(e) => {
-                        tracing::warn!(
-                            "{section}/{name}: postcard encode failed ({e}); copying as JSON"
-                        );
-                        None
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!("{section}/{name}: JSON parse failed ({e}); copying as JSON");
-                    None
-                }
-            }
+            let value = crate::decode::decode::<$t>(bytes, name)
+                .map_err(|e| format!("does not match its {} schema: {e}", stringify!($t)))?;
+            Ok(Some(
+                postcard::to_stdvec(&value).map_err(|e| format!("postcard encode failed: {e}"))?,
+            ))
         }};
     }
 
-    match section {
-        "PIDs" if stem.starts_with("MWB_") => pc!(Vec<DidDef>),
-        "Adapts" if stem.starts_with("ADP_") => pc!(Vec<DidDef>),
-        "Coding" if stem.starts_with("VRC_") => pc!(Vec<DidDef>),
-        "DTCs" if stem.starts_with("DTCDOP_") => pc!(Vec<Dtc>),
-        "FreezeFrame" if stem.starts_with("FF_") => pc!(Vec<FreezeFrameRecord>),
-        "Patterns" if stem.starts_with("PAT_") => pc!(EcuVariantPattern),
-        "BasicSettings" if stem.starts_with("BS_") => pc!(BasicSettingsFile),
-        "OutputTests" if stem.starts_with("OT_") => pc!(OutputTestsFile),
-        "Services" if stem.starts_with("SVC_") => pc!(ServicesFile),
-        "Routing" if stem == "routing" => pc!(RoutingTable),
-        _ => None,
-    }
+    mcd_schema::dispatch_section!(section, stem, pc, Ok(None))
 }

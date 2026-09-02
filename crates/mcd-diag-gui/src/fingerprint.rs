@@ -5,7 +5,7 @@
 use mcd_db::encode::parse_hex;
 use mcd_flash::FingerprintAttempt;
 
-use crate::util::hex_bytes;
+use mcd_db::encode::hex_bytes;
 
 /// `repairShopCodeOrTesterSerialNumber` — the workshop code many ECUs
 /// require before they accept a coding/adaptation change or a basic setting.

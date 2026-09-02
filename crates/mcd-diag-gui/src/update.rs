@@ -12,7 +12,7 @@ use crate::connect;
 use crate::message::Message;
 use crate::security;
 use crate::state::{
-    default_base_variant, FlashGate, LoginState, OutputTestRunState, RecordKind, RoutineRunState,
+    default_base_variant, Catalog, LoginState, OutputTestRunState, RecordKind, RoutineRunState,
     State, Status,
 };
 use crate::tabs::{basic_settings, dids, dtcs, flash, installation, output_tests, records};
@@ -165,12 +165,48 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
 
-        Message::DidSelected(did) => {
-            state.selected_did = Some(did);
-            state.did_decode.clear();
-            state.did_decode_raw = None;
+        Message::FilterChanged(which, value) => {
+            state.catalog_mut(which).filter = value;
             Task::none()
         }
+        Message::Selected(which, id) => {
+            state.catalog_mut(which).select(id);
+            match which {
+                // A record write is staged against one selection.
+                Catalog::Adapts | Catalog::Coding => state.write_confirm = None,
+                // Both send a request built from the database defaults, so
+                // the fields start seeded rather than blank.
+                Catalog::BasicSettings => {
+                    state.basic_settings.inputs = state
+                        .selected_routine_def()
+                        .and_then(|r| r.request.as_ref())
+                        .map(mcd_db::encode::prefill_defaults)
+                        .unwrap_or_default();
+                    // Do not abort a poll in flight; just reset the lifecycle
+                    // when nothing is polling.
+                    if state.polling_rid.is_none() {
+                        state.routine_run_state = RoutineRunState::Idle;
+                    }
+                }
+                Catalog::OutputTests => {
+                    state.output_tests.inputs = state
+                        .selected_test_def()
+                        .and_then(|t| t.control_data.as_ref())
+                        .map(mcd_db::encode::prefill_defaults)
+                        .unwrap_or_default();
+                    state.ot_run_state = OutputTestRunState::Idle;
+                }
+                Catalog::Dids | Catalog::Installation => {}
+            }
+            Task::none()
+        }
+        Message::InputChanged(which, param_index, value) => {
+            state.catalog_mut(which).inputs.insert(param_index, value);
+            // Editing a value invalidates an already-staged write.
+            state.write_confirm = None;
+            Task::none()
+        }
+
         Message::ReadDid(did) => dids::read_did(state, did),
         Message::DidReadResult(r) => dids::handle_did_read(state, r),
 
@@ -193,52 +229,12 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             dtcs::handle_dtc_clear(state, result, reconnect)
         }
 
-        Message::DidFilterChanged(s) => {
-            state.did_filter = s;
-            Task::none()
-        }
-
-        Message::AdaptFilterChanged(s) => {
-            state.adapt_filter = s;
-            Task::none()
-        }
-        Message::AdaptSelected(did) => {
-            state.selected_adapt = Some(did);
-            state.adapt_decode.clear();
-            state.adapt_decode_raw = None;
-            // Inputs are keyed by parameter index — meaningless until re-read.
-            state.adapt_inputs.clear();
-            state.write_confirm = None;
-            Task::none()
-        }
         Message::ReadAdapt(did) => records::read_adapt(state, did),
         Message::AdaptReadResult(r) => records::handle_record_read(state, RecordKind::Adapt, r),
 
-        Message::CodingFilterChanged(s) => {
-            state.coding_filter = s;
-            Task::none()
-        }
-        Message::CodingSelected(did) => {
-            state.selected_coding = Some(did);
-            state.coding_decode.clear();
-            state.coding_decode_raw = None;
-            state.coding_inputs.clear();
-            state.write_confirm = None;
-            Task::none()
-        }
         Message::ReadCoding(did) => records::read_coding(state, did),
         Message::CodingReadResult(r) => records::handle_record_read(state, RecordKind::Coding, r),
 
-        Message::RecordInputChanged {
-            kind,
-            param_index,
-            value,
-        } => {
-            state.record_inputs_mut(kind).insert(param_index, value);
-            // Editing a value invalidates an already-staged write.
-            state.write_confirm = None;
-            Task::none()
-        }
         Message::WorkshopCodeChanged(s) => {
             state.workshop_code = s;
             state.write_confirm = None;
@@ -270,33 +266,6 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             dtcs::handle_freeze_frame(state, dtc_24, result)
         }
 
-        Message::BsFilterChanged(s) => {
-            state.bs_filter = s;
-            Task::none()
-        }
-        Message::RoutineSelected(rid) => {
-            state.selected_routine = Some(rid);
-            state.routine_decode.clear();
-            state.routine_decode_raw = None;
-            // Re-seed inputs from the request structure's database defaults:
-            // `PHYS-CONST` parameters get their fixed default, plain `VALUE`
-            // parameters are left blank for the user to enter.
-            state.routine_inputs = state
-                .selected_routine_def()
-                .and_then(|r| r.request.as_ref())
-                .map(mcd_db::encode::prefill_defaults)
-                .unwrap_or_default();
-            // Don't auto-stop a poll mid-flight, but reset the lifecycle so a
-            // fresh selection starts clean when nothing is polling.
-            if state.polling_rid.is_none() {
-                state.routine_run_state = RoutineRunState::Idle;
-            }
-            Task::none()
-        }
-        Message::RoutineInputChanged { param_index, value } => {
-            state.routine_inputs.insert(param_index, value);
-            Task::none()
-        }
         Message::StartRoutine(rid) => basic_settings::start_routine(state, rid),
         Message::StopRoutine(rid) => basic_settings::stop_routine(state, rid),
         Message::PollRoutineTick => basic_settings::poll_routine_tick(state),
@@ -304,26 +273,6 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::RoutineStopResult(r) => basic_settings::handle_routine_stop(state, r),
         Message::RoutineResultsTick(r) => basic_settings::handle_routine_results(state, r),
 
-        Message::OtFilterChanged(s) => {
-            state.ot_filter = s;
-            Task::none()
-        }
-        Message::OutputTestSelected(did) => {
-            state.selected_test = Some(did);
-            state.ot_response_raw = None;
-            state.ot_run_state = OutputTestRunState::Idle;
-            // Seed the editable fields from each parameter's DB default.
-            state.ot_inputs = state
-                .selected_test_def()
-                .and_then(|t| t.control_data.as_ref())
-                .map(mcd_db::encode::prefill_defaults)
-                .unwrap_or_default();
-            Task::none()
-        }
-        Message::OtInputChanged { param_index, value } => {
-            state.ot_inputs.insert(param_index, value);
-            Task::none()
-        }
         Message::RunOutputTest(did) => output_tests::run_output_test(state, did),
         Message::StopOutputTest(did) => output_tests::stop_output_test(state, did),
         Message::OutputTestRunResult(r) => output_tests::handle_output_test_run(state, r),
@@ -333,10 +282,6 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::InstallationListResult(r) => installation::handle_read(state, r),
         Message::InstallShowAllToggled(v) => {
             state.install_show_all = v;
-            Task::none()
-        }
-        Message::InstallFilterChanged(s) => {
-            state.install_filter = s;
             Task::none()
         }
         Message::ConnectToBaseVariant(bv) => {
@@ -355,14 +300,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::FlashGateToggled(gate, value) => {
-            match gate {
-                FlashGate::Idents => state.flash_options.check_idents = value,
-                FlashGate::Preconditions => state.flash_options.check_preconditions = value,
-                FlashGate::Dependencies => state.flash_options.check_dependencies = value,
-                FlashGate::QuietTheBus => state.flash_options.quiet_the_bus = value,
-                FlashGate::ClearEmissionDtcs => state.flash_options.clear_emission_dtcs = value,
-                FlashGate::ResetAfter => state.flash_options.reset_after = value,
-            }
+            *gate.flag_mut(&mut state.flash_options.exec) = value;
             // Relaxing a safety gate must not ride in on an earlier confirm.
             state.flash_confirm = false;
             Task::none()
@@ -392,6 +330,10 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         // trace layer would feed straight back.
         Message::Trace(line) => {
             state.push_log(line);
+            Task::none()
+        }
+        Message::ShowLogToggled(on) => {
+            state.show_log = on;
             Task::none()
         }
         Message::TraceToggled(on) => {

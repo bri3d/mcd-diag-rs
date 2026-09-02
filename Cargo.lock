@@ -2101,7 +2101,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2120,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-db"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "clap",
  "mcd-schema",
@@ -2139,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-diag-gui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "automotive",
@@ -2160,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-extract"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "csv",
  "mcd-objects",
@@ -2176,7 +2176,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-flash"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "hex",
  "mcd-db",
@@ -2190,7 +2190,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-objects"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "mcd-pbl",
  "mcd-strings",
@@ -2199,7 +2199,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-pack-gui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "iced",
@@ -2216,7 +2216,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-pbl"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "flate2",
  "thiserror 2.0.18",
@@ -2224,7 +2224,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-schema"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "postcard",
  "serde",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "mcd-strings"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "flate2",
  "thiserror 2.0.18",

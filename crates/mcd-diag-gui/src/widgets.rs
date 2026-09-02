@@ -20,7 +20,7 @@ use mcd_db::encode::{self, ValueInput};
 use mcd_db::model::{DidDef, Structure};
 
 use crate::message::Message;
-use crate::state::{PaneRole, SplitPanes, State};
+use crate::state::{Catalog, PaneRole, SplitPanes, State};
 
 /// One entry in a filtered list pane (the left side of a list/detail tab).
 pub struct ListEntry {
@@ -42,16 +42,49 @@ pub struct ListEntry {
     pub read: Option<Message>,
 }
 
+impl ListEntry {
+    /// The row every catalog tab builds: a `0xNNNN  name` label over the
+    /// long name, both searchable, with the full pair as the tooltip.
+    /// `read` and `selected` are the caller's to set.
+    pub fn for_record(id: u32, name: &str, long_name: Option<&str>, select: Message) -> ListEntry {
+        let long = long_name.unwrap_or("");
+        ListEntry {
+            haystack: format!("{long} {name} 0x{id:04X}").to_lowercase(),
+            label: format!("0x{id:04X}  {name}"),
+            // Only when it says something the label does not.
+            sublabel: (!long.is_empty() && long != name).then(|| long.to_string()),
+            hint: format!(
+                "0x{id:04X}  {name}
+{long}"
+            ),
+            selected: false,
+            select,
+            read: None,
+        }
+    }
+
+    pub fn selected(mut self, yes: bool) -> ListEntry {
+        self.selected = yes;
+        self
+    }
+
+    pub fn read(mut self, msg: Option<Message>) -> ListEntry {
+        self.read = msg;
+        self
+    }
+}
+
 /// The filter text box shared by the top of every list/detail tab.
 pub fn filter_bar<'a>(
     placeholder: &'static str,
-    value: &'a str,
-    on_input: fn(String) -> Message,
+    which: Catalog,
+    state: &'a State,
 ) -> Element<'a, Message> {
+    let value = &state.catalog(which).filter;
     row![
         text("Filter:").width(Length::Fixed(60.0)),
         text_input(placeholder, value)
-            .on_input(on_input)
+            .on_input(move |v| Message::FilterChanged(which, v))
             .width(Length::Fixed(400.0)),
     ]
     .spacing(6)
@@ -129,9 +162,12 @@ pub fn list_detail_tab<'a>(
     })
     .on_resize(8, Message::PaneResized)
     .spacing(8)
-    .height(Length::Fixed(440.0));
+    // Fills, like every other tab root: the shell hands the body whatever is
+    // left after the status bar and the log pane, so a taller window shows
+    // more rows instead of empty space.
+    .height(Length::Fill);
 
-    column![filter, grid].spacing(6).into()
+    column![filter, grid].spacing(6).height(Length::Fill).into()
 }
 
 /// Build one input-widget row per editable parameter of `structure`. Shared by

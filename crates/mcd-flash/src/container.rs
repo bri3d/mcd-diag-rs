@@ -404,12 +404,12 @@ fn parse_session(node: Node) -> Result<Session> {
         match method.as_str() {
             method::SA2 => {
                 if let Some(s) = signature {
-                    sa2 = Some(hex_bytes(&s, "SA2 FW-SIGNATURE")?);
+                    sa2 = Some(parse_hex(&s, "SA2 FW-SIGNATURE")?);
                 }
             }
             method::ALFID => {
                 if let Some(s) = signature {
-                    alfid_bytes = Some(hex_bytes(&s, "ALFID FW-SIGNATURE")?);
+                    alfid_bytes = Some(parse_hex(&s, "ALFID FW-SIGNATURE")?);
                 }
             }
             m => {
@@ -419,7 +419,7 @@ fn parse_session(node: Node) -> Result<Session> {
                 let Some(validity) = validity else { continue };
                 if method::CHECKSUM_METHODS.contains(&m) {
                     if let Some(c) = checksum {
-                        checksums.insert(validity, hex_bytes(&c, "FW-CHECKSUM")?);
+                        checksums.insert(validity, parse_hex(&c, "FW-CHECKSUM")?);
                     }
                 } else if method::SIGNATURE_METHODS.contains(&m) {
                     if let Some(s) = signature {
@@ -427,7 +427,7 @@ fn parse_session(node: Node) -> Result<Session> {
                             validity,
                             Signature {
                                 method: m.to_owned(),
-                                bytes: hex_bytes(&s, "FW-SIGNATURE")?,
+                                bytes: parse_hex(&s, "FW-SIGNATURE")?,
                             },
                         );
                     }
@@ -516,11 +516,11 @@ fn parse_segment(node: Node) -> Result<Segment> {
 
 fn parse_flashdata(node: Node) -> Result<FlashData> {
     let ecm = text_child(node, "ENCRYPT-COMPRESS-METHOD")
-        .map(|s| hex_bytes(&s, "ENCRYPT-COMPRESS-METHOD"))
+        .map(|s| parse_hex(&s, "ENCRYPT-COMPRESS-METHOD"))
         .transpose()?
         .unwrap_or_default();
     let data = text_child(node, "DATA")
-        .map(|s| hex_bytes(&s, "DATA"))
+        .map(|s| parse_hex(&s, "DATA"))
         .transpose()?
         .unwrap_or_default();
 
@@ -666,7 +666,7 @@ fn collect<'a, 'i, T>(
         .collect()
 }
 
-fn hex_bytes(s: &str, context: &str) -> Result<Vec<u8>> {
+fn parse_hex(s: &str, context: &str) -> Result<Vec<u8>> {
     let cleaned: String = s.chars().filter(|c| !c.is_whitespace()).collect();
     hex::decode(&cleaned).map_err(|source| FlashError::Hex {
         context: context.to_owned(),

@@ -5,11 +5,11 @@ use iced::widget::{rule, scrollable, text, Column};
 use iced::{Element, Length, Task};
 
 use crate::message::{DidReadOutcome, Message};
-use crate::state::{State, Status};
-use crate::util::hex_bytes;
+use crate::state::{Catalog, State, Status};
 use crate::widgets::{
     decoded_table, filter_bar, list_detail_tab, list_pane, record_hint, strip_html, ListEntry,
 };
+use mcd_db::encode::hex_bytes;
 
 // ─── View ───────────────────────────────────────────────────────────────────
 
@@ -18,39 +18,38 @@ pub fn view(state: &State) -> Element<'_, Message> {
         return text("(no DID database loaded)").into();
     };
     let busy = state.status.is_busy();
-    let filter_lc = state.did_filter.to_lowercase();
+    let tab = state.catalog(Catalog::Dids);
+    let filter_lc = tab.filter.to_lowercase();
 
     let build_list = move || {
         let entries = mwb
             .dids
             .iter()
             .map(|(did, def)| {
-                let name = def.display_name().unwrap_or("");
+                let id = *did as u32;
                 ListEntry {
-                    haystack: format!("{name} {did:04X}").to_lowercase(),
-                    label: format!("0x{did:04X}  {name}"),
-                    sublabel: None,
-                    hint: record_hint(*did as u32, def),
-                    selected: Some(*did) == state.selected_did,
-                    select: Message::DidSelected(*did),
-                    read: Some(Message::ReadDid(*did)),
+                    hint: record_hint(id, def),
+                    ..ListEntry::for_record(
+                        id,
+                        def.display_name().unwrap_or(""),
+                        None,
+                        Message::Selected(Catalog::Dids, id),
+                    )
                 }
+                .selected(tab.selected == Some(id))
+                .read(Some(Message::ReadDid(*did)))
             })
             .collect();
         list_pane(entries, &filter_lc, busy, "(no DIDs match the filter)")
     };
-    let build_detail = move || match state.selected_did {
-        Some(did) => did_detail_view(state, did),
+    let build_detail = move || match tab.selected {
+        Some(did) => did_detail_view(state, did as u16),
         None => text("(pick a DID to view its definition; click Read to fetch live data)").into(),
     };
 
     list_detail_tab(
         &state.split,
-        filter_bar(
-            "name or 4-digit hex",
-            &state.did_filter,
-            Message::DidFilterChanged,
-        ),
+        filter_bar("name or 4-digit hex", Catalog::Dids, state),
         build_list,
         build_detail,
     )
@@ -77,14 +76,14 @@ fn did_detail_view(state: &State, did: u16) -> Element<'_, Message> {
         }
     }
     col = col.push(rule::horizontal(1));
-    if let Some(raw) = state.did_decode_raw.as_ref() {
+    if let Some(raw) = state.dids.decode_raw.as_ref() {
         col = col.push(text(format!("Raw ({} bytes): {}", raw.len(), hex_bytes(raw))).size(12));
     }
     col = col.push(rule::horizontal(1));
-    if state.did_decode.is_empty() {
+    if state.dids.decode.is_empty() {
         col = col.push(text("(no live read yet — click Read)").size(12));
     } else {
-        col = col.push(decoded_table(&state.did_decode, 12.0));
+        col = col.push(decoded_table(&state.dids.decode, 12.0));
     }
     scrollable(col)
         .width(Length::Fill)
@@ -99,7 +98,7 @@ pub fn read_did(state: &mut State, did: u16) -> Task<Message> {
         state.log("Read DID: not connected");
         return Task::none();
     };
-    state.status = Status::ReadingDid;
+    state.status = Status::READING_DID;
     state.log(format!("Reading DID 0x{did:04X}…"));
     Task::future(async move {
         let result = handle
@@ -120,12 +119,11 @@ pub fn handle_did_read(state: &mut State, result: Result<DidReadOutcome, String>
                 outcome.raw.len()
             ));
             // Select the DID so the detail-pane header matches the decoded data.
-            state.selected_did = Some(outcome.did);
-            state.did_decode_raw = Some(outcome.raw.clone());
-            state.did_decode.clear();
+            state.dids.select(outcome.did as u32);
+            state.dids.decode_raw = Some(outcome.raw.clone());
             if let Some(mwb) = state.session.mwb.as_ref() {
                 if let Some(def) = mwb.dids.get(&outcome.did) {
-                    state.did_decode = mcd_db::codec::decode_did(def, &outcome.raw);
+                    state.dids.decode = mcd_db::codec::decode_did(def, &outcome.raw);
                 }
             }
             Task::none()

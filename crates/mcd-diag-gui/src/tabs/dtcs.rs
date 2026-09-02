@@ -15,9 +15,9 @@ use mcd_db::model::Dtc;
 
 use crate::message::{Message, RawDtcEntry};
 use crate::state::{DtcFilter, FreezeFrameRecordRows, FreezeFrameSnapshot, State, Status};
-use crate::util::hex_bytes;
 use crate::widgets::decoded_table;
 use iced::Task;
+use mcd_db::encode::hex_bytes;
 
 // ─── View ───────────────────────────────────────────────────────────────────
 
@@ -233,7 +233,7 @@ pub fn read_dtcs(state: &mut State) -> Task<Message> {
         state.log("Read DTCs: not connected");
         return Task::none();
     };
-    state.status = Status::ReadingDtcs;
+    state.status = Status::READING_DTCS;
     state.log("Reading DTCs via UDS 0x19 0x02 0xFF…");
     Task::future(async move { Message::DtcReadResult(handle.read_dtcs().await) })
 }
@@ -252,7 +252,7 @@ pub fn clear_dtcs(state: &mut State, idx: usize) -> Task<Message> {
         state.log("Clear DTCs: not connected");
         return Task::none();
     };
-    state.status = Status::ClearingDtcs;
+    state.status = Status::CLEARING_DTCS;
     state.log(format!("Clearing fault memory: {summary}…"));
     Task::future(async move {
         Message::ClearDtcsResult {
@@ -285,7 +285,7 @@ fn clear_dtcs_functional(
         );
         return Task::none();
     };
-    state.status = Status::ClearingDtcs;
+    state.status = Status::CLEARING_DTCS;
     state.log(format!(
         "Clearing fault memory bus-wide: {summary} on 0x{func_tx:X} — closing the session…"
     ));
@@ -459,7 +459,7 @@ pub fn fetch_freeze_frame(state: &mut State, dtc_24: u32) -> Task<Message> {
         state.log("Freeze frame: not connected");
         return Task::none();
     };
-    state.status = Status::ReadingFreezeFrame;
+    state.status = Status::READING_FREEZE_FRAME;
     state.freeze_frame_fetch = Some(dtc_24);
     state.log(format!("Reading freeze frame for DTC 0x{dtc_24:06X}…"));
     Task::future(async move {

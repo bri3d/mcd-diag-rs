@@ -409,100 +409,66 @@ async fn actor_uds(
     let functional_config = functional_isotp_config(&addr);
     let config = isotp_config_for_addresses(addr, stmin_us);
     let deadline = trace::Deadline::new(COMMAND_GAP);
-    match interface {
-        Interface::Fake(path) => {
-            let fake = match FakeCanAdapter::new(path.as_path()) {
-                Ok(f) => f,
-                Err(e) => return reject(init, e.to_string()),
-            };
-            let adapter = AsyncCanAdapter::new(fake);
-            let isotp = IsoTPAdapter::new(&adapter, config);
-            let functional = functional_config.map(|c| IsoTPAdapter::new(&adapter, c));
-            let _ = init.send(Ok(()));
-            let traced = trace::Traced::new(&isotp, deadline.clone());
-            run_loop(&traced, functional.as_ref(), &deadline, rx).await;
+
+    // A hardware ISO 15765 channel speaks ISO-TP itself, so it bypasses the
+    // raw-CAN path entirely. It also fixes its id pair at open and the device
+    // will not open twice, so there is no functional context to offer — the
+    // flash skips the bus-wide steps.
+    #[cfg(feature = "j2534")]
+    if let Interface::J2534 {
+        dll,
+        bitrate,
+        native_isotp: true,
+    } = &interface
+    {
+        let bitrate_cfg = match automotive::can::bitrate::BitrateBuilder::new::<
+            automotive::j2534::J2534CanAdapter,
+        >()
+        .bitrate(*bitrate)
+        .build()
+        {
+            Ok(c) => c,
+            Err(e) => return reject(init, e.to_string()),
+        };
+        let transport = match automotive::j2534::J2534NativeIsoTpTransport::new(
+            dll.as_deref(),
+            bitrate_cfg,
+            config,
+        ) {
+            Ok(t) => t,
+            Err(e) => return reject(init, e.to_string()),
+        };
+        let _ = init.send(Ok(()));
+        // Scoped so the trace wrapper's borrow ends before the teardown.
+        {
+            let traced = trace::Traced::new(&transport, deadline.clone());
+            run_loop(&traced, None, &deadline, rx).await;
         }
-        Interface::Panda => {
-            let bitrate_cfg =
-                match automotive::can::bitrate::BitrateBuilder::new::<automotive::panda::Panda>()
-                    .bitrate(500_000)
-                    .build()
-                {
-                    Ok(c) => c,
-                    Err(e) => return reject(init, e.to_string()),
-                };
-            let panda = match automotive::panda::Panda::new(bitrate_cfg) {
-                Ok(p) => p,
-                Err(e) => return reject(init, e.to_string()),
-            };
-            let adapter = AsyncCanAdapter::new(panda);
-            let isotp = IsoTPAdapter::new(&adapter, config);
-            let functional = functional_config.map(|c| IsoTPAdapter::new(&adapter, c));
-            let _ = init.send(Ok(()));
-            let traced = trace::Traced::new(&isotp, deadline.clone());
-            run_loop(&traced, functional.as_ref(), &deadline, rx).await;
-        }
-        #[cfg(feature = "j2534")]
-        Interface::J2534 {
-            dll,
-            bitrate,
-            native_isotp,
-        } => {
-            let bitrate_cfg = match automotive::can::bitrate::BitrateBuilder::new::<
-                automotive::j2534::J2534CanAdapter,
-            >()
-            .bitrate(bitrate)
-            .build()
-            {
-                Ok(c) => c,
-                Err(e) => return reject(init, e.to_string()),
-            };
-            if native_isotp {
-                let transport = match automotive::j2534::J2534NativeIsoTpTransport::new(
-                    dll.as_deref(),
-                    bitrate_cfg,
-                    config,
-                ) {
-                    Ok(t) => t,
-                    Err(e) => return reject(init, e.to_string()),
-                };
-                let _ = init.send(Ok(()));
-                // A hardware ISO 15765 channel fixes its id pair at open and
-                // the device will not open twice, so there is no functional
-                // context to offer — the flash skips the bus-wide steps.
-                let traced = trace::Traced::new(&transport, deadline.clone());
-                run_loop(&traced, None, &deadline, rx).await;
-                drop(traced);
-                // The J2534 DLL teardown path blocks — keep it off the
-                // runtime, but *await* it: the device must be fully closed
-                // before the actor returns, so a reconnect can reopen it
-                // without racing this PassThruClose.
-                let _ = tokio::task::spawn_blocking(move || drop(transport)).await;
-            } else {
-                let j = match automotive::j2534::J2534CanAdapter::new(dll.as_deref(), bitrate_cfg) {
-                    Ok(j) => j,
-                    Err(e) => return reject(init, e.to_string()),
-                };
-                let adapter = AsyncCanAdapter::new(j);
-                let isotp = IsoTPAdapter::new(&adapter, config);
-                let functional = functional_config.map(|c| IsoTPAdapter::new(&adapter, c));
-                let _ = init.send(Ok(()));
-                let traced = trace::Traced::new(&isotp, deadline.clone());
-                run_loop(&traced, functional.as_ref(), &deadline, rx).await;
-                drop(traced);
-                // Await the blocking teardown — see the native-ISO-TP branch.
-                let _ = tokio::task::spawn_blocking(move || drop(adapter)).await;
-            }
-        }
-        #[cfg(not(feature = "j2534"))]
-        Interface::J2534 { .. } => reject(
-            init,
-            "J2534 support is not enabled (rebuild with `--features j2534`)".into(),
-        ),
-        Interface::SocketCan(_) => reject(init, "SocketCAN not supported by this build".into()),
-        // Routed to `actor_doip` by `actor`; here only for exhaustiveness.
-        Interface::DoIp { .. } => reject(init, "DoIP is not an ISO-TP interface".into()),
+        blocking_teardown(transport).await;
+        return;
     }
+
+    let adapter = match build_can_adapter(&interface) {
+        Ok(a) => a,
+        Err(e) => return reject(init, e),
+    };
+    // Scoped so the ISO-TP contexts release their borrow of the adapter
+    // before it is torn down.
+    {
+        let isotp = IsoTPAdapter::new(&adapter, config);
+        let functional = functional_config.map(|c| IsoTPAdapter::new(&adapter, c));
+        let _ = init.send(Ok(()));
+        let traced = trace::Traced::new(&isotp, deadline.clone());
+        run_loop(&traced, functional.as_ref(), &deadline, rx).await;
+    }
+    blocking_teardown(adapter).await;
+}
+
+/// Drop a transport off the runtime, and *await* it: a J2534 `PassThruClose`
+/// blocks, and the device must be fully closed before the actor returns so a
+/// reconnect cannot race it. Harmless for the adapters that close cheaply.
+async fn blocking_teardown<T: Send + 'static>(transport: T) {
+    let _ = tokio::task::spawn_blocking(move || drop(transport)).await;
 }
 
 /// VW TP2.0 (KWP2000-on-CAN) — runs the UDS-compatible service set over a TP2.0
@@ -602,8 +568,9 @@ pub async fn discover_doip() -> Result<Vec<crate::state::DoIpEntity>, String> {
         .collect())
 }
 
-/// Build a raw-CAN [`AsyncCanAdapter`] for `interface`; the TP2.0 channel layers
-/// on top. A J2534 interface always opens a raw CAN channel here.
+/// Build a raw-CAN [`AsyncCanAdapter`] for `interface`; software ISO-TP or a
+/// TP2.0 channel layers on top. A J2534 interface always opens a raw CAN
+/// channel here — the native ISO 15765 path does not come through this.
 fn build_can_adapter(interface: &Interface) -> std::result::Result<AsyncCanAdapter, String> {
     match interface {
         Interface::Fake(path) => FakeCanAdapter::new(path.as_path())
@@ -635,9 +602,7 @@ fn build_can_adapter(interface: &Interface) -> std::result::Result<AsyncCanAdapt
             Err("J2534 support is not enabled (rebuild with `--features j2534`)".into())
         }
         Interface::SocketCan(_) => Err("SocketCAN not supported by this build".into()),
-        Interface::DoIp { .. } => {
-            Err("TP2.0 needs a CAN bus; DoIP has none — pick a CAN interface".into())
-        }
+        Interface::DoIp { .. } => Err("DoIP has no CAN bus — pick a CAN interface".into()),
     }
 }
 

@@ -28,6 +28,38 @@ pub enum DecodeError {
     Postcard(#[from] postcard::Error),
 }
 
+/// Failure to load one section file. Every section shares this — the only
+/// ways a load fails are "could not read it" and "could not deserialise it".
+#[derive(Debug, thiserror::Error)]
+pub enum SectionError {
+    #[error("I/O error reading {path}: {source}")]
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("parse error in {path}: {source}")]
+    Parse { path: String, source: DecodeError },
+}
+
+/// Decode section `bytes` into `T`; `label` picks the deserializer by
+/// extension and names the file in any error.
+pub fn parse<T: DeserializeOwned>(bytes: &[u8], label: &str) -> Result<T, SectionError> {
+    decode(bytes, label).map_err(|source| SectionError::Parse {
+        path: label.to_string(),
+        source,
+    })
+}
+
+/// Read and decode a section file from disk.
+pub fn read_file<T: DeserializeOwned>(path: &Path) -> Result<T, SectionError> {
+    let label = path.display().to_string();
+    let bytes = std::fs::read(path).map_err(|source| SectionError::Io {
+        path: label.clone(),
+        source,
+    })?;
+    parse(&bytes, &label)
+}
+
 /// Whether `label` names a postcard file (by its `.postcard` extension).
 pub fn is_postcard(label: &str) -> bool {
     Path::new(label)

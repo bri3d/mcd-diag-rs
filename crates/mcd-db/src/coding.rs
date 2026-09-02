@@ -4,21 +4,13 @@
 //! `MWB_*` — a top-level array of [`crate::model::DidDef`]s — so they can be
 //! read by UDS `0x22` and decoded by the shared codec.
 
-use std::path::Path;
-
-use crate::did_records::load_did_record_file;
+use crate::decode::{self, SectionError};
 use crate::model::DidDef;
 
-pub use crate::did_records::DidRecordError as CodingError;
-
-/// Read a single `VRC_EV_*` file (JSON or postcard).
-pub fn load_coding_file(path: &Path) -> Result<Vec<DidDef>, CodingError> {
-    load_did_record_file(path)
-}
-
-/// Parse `VRC_*` JSON bytes that were already read — mostly for tests.
-pub fn parse_coding(bytes: &[u8]) -> Result<Vec<DidDef>, CodingError> {
-    crate::did_records::parse_did_records(bytes, "VRC_test.json")
+/// Parse a `VRC_EV_*` document. Read through [`crate::index::BaseVariantIndex`]
+/// at runtime; this is the shape check the tests below pin.
+pub fn parse_coding(bytes: &[u8], label: &str) -> Result<Vec<DidDef>, SectionError> {
+    decode::parse(bytes, label)
 }
 
 #[cfg(test)]
@@ -53,7 +45,7 @@ mod tests {
             }
           }
         ]"#;
-        let v = parse_coding(src).unwrap();
+        let v = parse_coding(src, "VRC_test.json").unwrap();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].did, 1536);
         assert_eq!(v[0].long_name.as_deref(), Some("VW Coding Value"));

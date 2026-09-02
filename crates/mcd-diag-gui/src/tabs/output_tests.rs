@@ -6,11 +6,11 @@ use iced::{Element, Length, Task};
 use mcd_db::encode::encode_option_record;
 
 use crate::message::Message;
-use crate::state::{OutputTestRunState, State};
-use crate::util::hex_bytes;
+use crate::state::{Catalog, OutputTestRunState, State};
 use crate::widgets::{
     filter_bar, list_detail_tab, list_pane, security_login_row, value_input_rows, ListEntry,
 };
+use mcd_db::encode::hex_bytes;
 
 // ─── View ───────────────────────────────────────────────────────────────────
 
@@ -23,37 +23,21 @@ pub fn view(state: &State) -> Element<'_, Message> {
         .into();
     };
 
-    let filter_lc = state.ot_filter.to_lowercase();
+    let tab = state.catalog(Catalog::OutputTests);
+    let filter_lc = tab.filter.to_lowercase();
 
     let build_list = move || {
         let entries = ot
             .tests
             .iter()
-            .map(|t| ListEntry {
-                haystack: format!(
-                    "{} {} 0x{:04X}",
-                    t.long_name.as_deref().unwrap_or(""),
-                    t.name,
-                    t.did
-                )
-                .to_lowercase(),
-                // Primary line: the test name; secondary: the IO-control-data
-                // STRUC long name (often generic) — show both.
-                label: format!("0x{:04X}  {}", t.did, t.name),
-                sublabel: t
-                    .long_name
-                    .as_deref()
-                    .filter(|s| !s.is_empty() && *s != t.name)
-                    .map(str::to_string),
-                hint: format!(
-                    "0x{:04X}  {}\n{}",
+            .map(|t| {
+                ListEntry::for_record(
                     t.did,
-                    t.name,
-                    t.long_name.as_deref().unwrap_or(""),
-                ),
-                selected: Some(t.did) == state.selected_test,
-                select: Message::OutputTestSelected(t.did),
-                read: None,
+                    &t.name,
+                    t.long_name.as_deref(),
+                    Message::Selected(Catalog::OutputTests, t.did),
+                )
+                .selected(tab.selected == Some(t.did))
             })
             .collect();
         list_pane(
@@ -63,18 +47,14 @@ pub fn view(state: &State) -> Element<'_, Message> {
             "(no output tests extracted for this variant)",
         )
     };
-    let build_detail = move || match state.selected_test {
+    let build_detail = move || match tab.selected {
         Some(did) => output_test_detail_view(state, did),
         None => text("(pick an output test to inspect or run)").into(),
     };
 
     list_detail_tab(
         &state.split,
-        filter_bar(
-            "name or DID hex",
-            &state.ot_filter,
-            Message::OtFilterChanged,
-        ),
+        filter_bar("name or DID hex", Catalog::OutputTests, state),
         build_list,
         build_detail,
     )
@@ -95,9 +75,8 @@ fn output_test_detail_view(state: &State, did: u32) -> Element<'_, Message> {
 
     // One input widget per editable IO-control-data parameter.
     if let Some(cd) = test.control_data.as_ref() {
-        for w in value_input_rows(cd, &state.ot_inputs, |idx, value| Message::OtInputChanged {
-            param_index: idx,
-            value,
+        for w in value_input_rows(cd, &state.output_tests.inputs, |idx, value| {
+            Message::InputChanged(Catalog::OutputTests, idx, value)
         }) {
             col = col.push(w);
         }
@@ -109,7 +88,7 @@ fn output_test_detail_view(state: &State, did: u32) -> Element<'_, Message> {
             true,
             format!("request: 2F {did_hi:02X} {did_lo:02X} 03  (no control data)"),
         ),
-        Some(cd) => match encode_option_record(cd, &state.ot_inputs) {
+        Some(cd) => match encode_option_record(cd, &state.output_tests.inputs) {
             Ok(None) => (true, format!("request: 2F {did_hi:02X} {did_lo:02X} 03")),
             Ok(Some(bytes)) => (
                 true,
@@ -139,7 +118,7 @@ fn output_test_detail_view(state: &State, did: u32) -> Element<'_, Message> {
     col = col.push(row![run_btn, stop_btn].spacing(6));
     col = col.push(text(format!("State: {}", state.ot_run_state.label())).size(12));
 
-    if let Some(raw) = state.ot_response_raw.as_ref() {
+    if let Some(raw) = state.output_tests.decode_raw.as_ref() {
         col = col.push(rule::horizontal(1));
         col = col.push(
             text(format!(
@@ -172,7 +151,7 @@ pub fn run_output_test(state: &mut State, did: u32) -> Task<Message> {
     }
     // No control-data structure → run with an empty control state.
     let encoded = match test.control_data.as_ref() {
-        Some(s) => match encode_option_record(s, &state.ot_inputs) {
+        Some(s) => match encode_option_record(s, &state.output_tests.inputs) {
             Ok(bytes) => bytes.unwrap_or_default(),
             Err(e) => {
                 state.ot_run_state = OutputTestRunState::Error(e.clone());
@@ -200,7 +179,7 @@ pub fn run_output_test(state: &mut State, did: u32) -> Task<Message> {
     // Re-apply the SecurityAccess login (if any) in the test's session.
     let login = state.login.code();
     state.ot_run_state = OutputTestRunState::Starting;
-    state.ot_response_raw = None;
+    state.output_tests.decode_raw = None;
     let state_hex = if control_state.is_empty() {
         "(no control data)".to_string()
     } else {
@@ -256,7 +235,7 @@ pub fn handle_output_test_run(state: &mut State, result: Result<Vec<u8>, String>
                     hex_bytes(&echo)
                 },
             ));
-            state.ot_response_raw = Some(echo);
+            state.output_tests.decode_raw = Some(echo);
         }
         Err(e) => {
             state.ot_run_state = OutputTestRunState::Error(e.clone());
@@ -273,7 +252,7 @@ pub fn handle_output_test_stop(
     match result {
         Ok(echo) => {
             state.ot_run_state = OutputTestRunState::Stopped;
-            state.ot_response_raw = Some(echo);
+            state.output_tests.decode_raw = Some(echo);
             state.log("Output test stopped — control returned to ECU");
         }
         Err(e) => {

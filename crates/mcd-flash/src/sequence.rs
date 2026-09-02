@@ -7,6 +7,7 @@
 //! block address, the announced size, the dataFormatIdentifier, the check
 //! record — so nothing here is per-module knowledge.
 
+use mcd_db::encode::hex_bytes;
 use mcd_schema::{Addressing, DiagService, Dop, ServicesFile, Structure};
 
 use crate::error::FlashError;
@@ -571,15 +572,7 @@ impl<'a> Sequence<'a> {
     }
 }
 
-pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// `hex_bytes`, truncated: a `TransferData` request carries kilobytes.
+/// [`hex_bytes`], truncated: a `TransferData` request carries kilobytes.
 pub(crate) fn hex_preview(bytes: &[u8]) -> String {
     const HEAD: usize = 12;
     match bytes.len() {

@@ -31,6 +31,34 @@ use std::ops::{Deref, DerefMut};
 
 use serde::{Deserialize, Serialize};
 
+/// The one mapping from a section file's `(directory, file stem)` to the
+/// schema type it must deserialise into.
+///
+/// `mcd-extract`'s write-time check and `pack-data`'s transcode both go
+/// through this, so the producer and the consumer cannot disagree about what
+/// a file is. `$with` is invoked as `$with!(Type)` for a recognised file;
+/// `$fallback` is the expression for anything else.
+#[macro_export]
+macro_rules! dispatch_section {
+    ($section:expr, $stem:expr, $with:ident, $fallback:expr) => {
+        match ($section, $stem) {
+            ("PIDs", s) if s.starts_with("MWB_") => $with!(::std::vec::Vec<$crate::DidDef>),
+            ("Adapts", s) if s.starts_with("ADP_") => $with!(::std::vec::Vec<$crate::DidDef>),
+            ("Coding", s) if s.starts_with("VRC_") => $with!(::std::vec::Vec<$crate::DidDef>),
+            ("DTCs", s) if s.starts_with("DTCDOP_") => $with!(::std::vec::Vec<$crate::Dtc>),
+            ("FreezeFrame", s) if s.starts_with("FF_") => {
+                $with!(::std::vec::Vec<$crate::FreezeFrameRecord>)
+            }
+            ("Patterns", s) if s.starts_with("PAT_") => $with!($crate::EcuVariantPattern),
+            ("BasicSettings", s) if s.starts_with("BS_") => $with!($crate::BasicSettingsFile),
+            ("OutputTests", s) if s.starts_with("OT_") => $with!($crate::OutputTestsFile),
+            ("Services", s) if s.starts_with("SVC_") => $with!($crate::ServicesFile),
+            ("Routing", "routing") => $with!($crate::RoutingTable),
+            _ => $fallback,
+        }
+    };
+}
+
 // Embedded JSON values
 
 /// A free-form JSON value embedded in the schema (a scalar limit, a
@@ -169,6 +197,15 @@ impl<'de> Deserialize<'de> for Limit {
     }
 }
 
+/// The name to show for a translated MCD object: the ODIS translation when
+/// the extract resolved one, else the engineering `long_name`.
+fn displayed<'a>(translated: &'a Option<String>, long: &'a Option<String>) -> Option<&'a str> {
+    translated
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or(long.as_deref())
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ScaleConstraint {
     pub lower_limit: Limit,
@@ -217,10 +254,7 @@ impl CompuScale {
     /// The label to show for this table entry: the ODIS translation when the
     /// extract resolved one, else the MCD engineering `long_name`.
     pub fn display_name(&self) -> Option<&str> {
-        self.translated_name
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or(self.long_name.as_deref())
+        displayed(&self.translated_name, &self.long_name)
     }
 }
 
@@ -578,15 +612,70 @@ pub struct Parameter {
     pub dop: Option<Dop>,
 }
 
+/// A parameter's ODX kind, normalised.
+///
+/// `parameter_type` stays a `String` on the wire: an unrecognised kind must
+/// deserialise (and be nameable in an error message), not fail the file.
+/// Separators are normalised because the extractor spells these hyphenated
+/// while some dumps use underscores; the MCD type names never carry a
+/// meaningful separator, so the substitution is always safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamKind {
+    Value,
+    PhysConst,
+    CodedConst,
+    Reserved,
+    LengthKey,
+    MatchingRequestParam,
+    /// Anything else, including a missing `parameter_type`.
+    Other,
+}
+
+impl ParamKind {
+    fn parse(raw: Option<&str>) -> ParamKind {
+        let Some(raw) = raw else {
+            return ParamKind::Other;
+        };
+        // Compare separator-insensitively without allocating.
+        let norm = |a: &str, b: &str| {
+            a.len() == b.len()
+                && a.bytes()
+                    .zip(b.bytes())
+                    .all(|(x, y)| x == y || (matches!(x, b'_' | b'-') && matches!(y, b'_' | b'-')))
+        };
+        for (name, kind) in [
+            ("VALUE", ParamKind::Value),
+            ("PHYS-CONST", ParamKind::PhysConst),
+            ("CODED-CONST", ParamKind::CodedConst),
+            ("RESERVED", ParamKind::Reserved),
+            ("LENGTH-KEY", ParamKind::LengthKey),
+            ("MATCHING-REQUEST-PARAM", ParamKind::MatchingRequestParam),
+        ] {
+            if norm(raw, name) {
+                return kind;
+            }
+        }
+        ParamKind::Other
+    }
+
+    /// Whether the user supplies this parameter's value. `PHYS-CONST` carries
+    /// a fixed physical default but stays editable in Output Tests.
+    pub fn is_editable(self) -> bool {
+        matches!(self, ParamKind::Value | ParamKind::PhysConst)
+    }
+}
+
 impl Parameter {
+    /// This parameter's normalised ODX kind.
+    pub fn kind(&self) -> ParamKind {
+        ParamKind::parse(self.parameter_type.as_deref())
+    }
+
     /// The name to show for this parameter: the ODIS translation of
     /// `long_name_id` when the extract resolved one, else the MCD engineering
     /// `long_name`.
     pub fn display_name(&self) -> Option<&str> {
-        self.translated_name
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or(self.long_name.as_deref())
+        displayed(&self.translated_name, &self.long_name)
     }
 
     /// Inner scalar of the `{ data_type, value }` wrapper on `default_value`.
@@ -662,10 +751,7 @@ impl DidDef {
     /// `long_name_id` when the extract resolved one, else the MCD engineering
     /// `long_name`.
     pub fn display_name(&self) -> Option<&str> {
-        self.translated_name
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or(self.long_name.as_deref())
+        displayed(&self.translated_name, &self.long_name)
     }
 }
 
@@ -887,11 +973,7 @@ pub struct DiagService {
 impl DiagService {
     /// ODIS translation, else the MCD long name, else the short name.
     pub fn display_name(&self) -> &str {
-        self.translated_name
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or(self.long_name.as_deref())
-            .unwrap_or(&self.short_name)
+        displayed(&self.translated_name, &self.long_name).unwrap_or(&self.short_name)
     }
 }
 
@@ -1003,10 +1085,7 @@ pub struct LogicalLink {
 impl LogicalLink {
     /// Best display string: the ODIS translation, else the MCD long name.
     pub fn display_name(&self) -> Option<&str> {
-        self.translated_name
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or(self.long_name.as_deref())
+        displayed(&self.translated_name, &self.long_name)
     }
 }
 

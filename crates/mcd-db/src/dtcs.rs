@@ -14,41 +14,13 @@
 //! ]
 //! ```
 
-use std::fs;
-use std::path::Path;
-
-use crate::decode::{decode, DecodeError};
+use crate::decode::{self, SectionError};
 use crate::model::Dtc;
 
-#[derive(Debug, thiserror::Error)]
-pub enum DtcError {
-    #[error("I/O error reading {path}: {source}")]
-    Io {
-        path: String,
-        source: std::io::Error,
-    },
-    #[error("parse error in {path}: {source}")]
-    Parse { path: String, source: DecodeError },
-}
-
-/// Parse a DTC table from an on-disk file (JSON or postcard).
-pub fn load_dtc_file(path: &Path) -> Result<Vec<Dtc>, DtcError> {
-    let display = path.display().to_string();
-    let bytes = fs::read(path).map_err(|e| DtcError::Io {
-        path: display.clone(),
-        source: e,
-    })?;
-    parse_dtc_text(&bytes, &display)
-}
-
-/// Parse DTC bytes that were already read (e.g. from a ZIP archive).
-/// `label` selects the format by extension (see [`crate::decode`]) and is
-/// used for error messages.
-pub fn parse_dtc_text(bytes: &[u8], label: &str) -> Result<Vec<Dtc>, DtcError> {
-    decode(bytes, label).map_err(|source| DtcError::Parse {
-        path: label.to_string(),
-        source,
-    })
+/// Parse a DTC table. `label` selects the format by extension (see
+/// [`crate::decode`]) and names the file in any error.
+pub fn parse_dtc_text(bytes: &[u8], label: &str) -> Result<Vec<Dtc>, SectionError> {
+    decode::parse(bytes, label)
 }
 
 #[cfg(test)]

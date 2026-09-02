@@ -6,21 +6,13 @@
 //! response decodes through the existing
 //! [`crate::codec::decode_structure_into`].
 
-use std::path::Path;
-
-use crate::did_records::load_did_record_file;
+use crate::decode::{self, SectionError};
 use crate::model::DidDef;
 
-pub use crate::did_records::DidRecordError as AdaptError;
-
-/// Read a single `ADP_EV_*` file (JSON or postcard).
-pub fn load_adapts_file(path: &Path) -> Result<Vec<DidDef>, AdaptError> {
-    load_did_record_file(path)
-}
-
-/// Parse `ADP_*` JSON bytes that were already read — mostly for tests.
-pub fn parse_adapts(bytes: &[u8]) -> Result<Vec<DidDef>, AdaptError> {
-    crate::did_records::parse_did_records(bytes, "ADP_test.json")
+/// Parse a `ADP_EV_*` document. Read through [`crate::index::BaseVariantIndex`]
+/// at runtime; this is the shape check the tests below pin.
+pub fn parse_adapts(bytes: &[u8], label: &str) -> Result<Vec<DidDef>, SectionError> {
+    decode::parse(bytes, label)
 }
 
 #[cfg(test)]
@@ -55,7 +47,7 @@ mod tests {
             }
           }
         ]"#;
-        let v = parse_adapts(src).unwrap();
+        let v = parse_adapts(src, "ADP_test.json").unwrap();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].did, 3829);
         assert_eq!(v[0].long_name.as_deref(), Some("Recuperation"));
