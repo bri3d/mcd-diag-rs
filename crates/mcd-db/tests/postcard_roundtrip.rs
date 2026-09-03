@@ -270,13 +270,8 @@ fn find_up(rel: &[&str]) -> Option<std::path::PathBuf> {
     None
 }
 
-/// When the shippable runtime ZIP has been built (`dist/MCD_Data_Output.zip`,
-/// produced by `just package-data`), open it the way the GUI does and load
-/// every section it carries, asserting the packed data decodes without error.
-/// Skipped — so CI still passes — when the ZIP is absent.
-///
-/// Slow (it decodes thousands of entries from a multi-hundred-MB archive), so
-/// it is opt-in: `cargo test -p mcd-db --test postcard_roundtrip -- --ignored`.
+/// Open `dist/MCD_Data_Output.zip` the way the GUI does and load every
+/// section. Skipped when absent; opt-in via `--ignored` because it is slow.
 #[test]
 #[ignore = "slow: decodes the full packed runtime ZIP"]
 fn packed_runtime_zip_loads() {

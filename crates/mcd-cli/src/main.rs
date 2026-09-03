@@ -1,10 +1,5 @@
-//! `mcd-extract` — command-line front-end for the MCD DB processor.
-//!
-//! The heavy orchestration (project loading, parallel section extraction,
-//! manifest emission) lives in `mcd_extract::run_extract`; this binary is a
-//! thin CLI around it so the packager GUI can call the same code in-process.
-//!
-//! See `mcd-extract/src/extract_all.rs` for the parallel architecture notes.
+//! `mcd-extract` — command-line front-end for `mcd_extract::run_extract`,
+//! which the packager GUI also calls in-process. Design: `docs/mcd-extract.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -41,8 +36,8 @@ enum Command {
         /// Output directory for the generated JSON tree.
         #[arg(short, long)]
         out: PathBuf,
-        /// `TRANSLATEDTEXT.csv` for DTC long-name translation. If omitted, DTC
-        /// descriptions fall back to their raw text.
+        /// `TRANSLATEDTEXT.csv` for ODIS display names. Without it, MCD
+        /// engineering names are used.
         #[arg(short, long)]
         translations: Option<PathBuf>,
         /// Restrict to one platform (by directory name) when `input` is a root.
@@ -125,7 +120,7 @@ fn cmd_extract(opts: ExtractOptions, jobs: Option<usize>) -> Result<usize> {
         mcd_db::topology::configure_global_pool(jobs)
     );
     if opts.translations.is_none() {
-        eprintln!("note: no --translations given; DTC descriptions use raw text");
+        eprintln!("note: no --translations given; names fall back to MCD engineering names");
     }
 
     // Single progress bar — set its total when we enter the extract phase.
@@ -137,24 +132,22 @@ fn cmd_extract(opts: ExtractOptions, jobs: Option<usize>) -> Result<usize> {
         .unwrap()
         .progress_chars("##-"),
     );
-    let pb_for_cb = pb.clone();
-    let progress = move |phase: ExtractPhase, done: u64, total: u64| match phase {
-        ExtractPhase::DiscoveringPlatforms => pb_for_cb.set_message("discovering platforms"),
-        ExtractPhase::LoadingTranslations => pb_for_cb.set_message("loading translations"),
-        ExtractPhase::OpeningProjects => pb_for_cb.set_message("opening projects"),
-        ExtractPhase::PlanningJobs => pb_for_cb.set_message("planning jobs"),
+    let progress = |phase: ExtractPhase, done: u64, total: u64| match phase {
+        ExtractPhase::DiscoveringPlatforms => pb.set_message("discovering platforms"),
+        ExtractPhase::LoadingTranslations => pb.set_message("loading translations"),
+        ExtractPhase::OpeningProjects => pb.set_message("opening projects"),
+        ExtractPhase::PlanningJobs => pb.set_message("planning jobs"),
         ExtractPhase::Extracting => {
-            if pb_for_cb.length() != Some(total) {
-                pb_for_cb.set_length(total);
+            if pb.length() != Some(total) {
+                pb.set_length(total);
             }
-            pb_for_cb.set_position(done);
-            pb_for_cb.set_message("extracting");
+            pb.set_position(done);
+            pb.set_message("extracting");
         }
-        ExtractPhase::WritingIndex => pb_for_cb.set_message("writing index"),
+        ExtractPhase::WritingIndex => pb.set_message("writing index"),
     };
 
-    let (stats, errors) =
-        mcd_extract::run_extract(&opts, Some(&progress)).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (stats, errors) = mcd_extract::run_extract(&opts, Some(&progress))?;
     pb.finish_and_clear();
 
     println!(
@@ -177,50 +170,52 @@ fn cmd_extract(opts: ExtractOptions, jobs: Option<usize>) -> Result<usize> {
 // ──────────────────────────────── debug dumps ────────────────────────────────
 
 fn cmd_dump_pool(pool_path: &Path, out: Option<&Path>) -> Result<()> {
-    let (dir, pool_id) = pool_dir_and_stem(pool_path)?;
-    let strings = mcd_strings::StringStorage::load(&dir)
-        .with_context(|| format!("load string pools from {}", dir.display()))?;
-    let pool =
-        mcd_pbl::Pool::open(&dir, &pool_id).with_context(|| format!("open pool {pool_id}"))?;
-
+    let (pool, strings, pool_id) = open_pool(pool_path)?;
     let mut hashes: Vec<u32> = pool.hashes().collect();
     hashes.sort_unstable();
     eprintln!("dumping {} objects from {pool_id}", hashes.len());
 
     let chunks: Vec<String> = hashes
         .par_iter()
-        .map(|&hash| render_object(&pool, &strings, hash))
+        .map(|&hash| render_object(&pool, &strings, hash, &format!("object_{hash:08X}")))
         .collect();
     emit(&chunks.concat(), out)
 }
 
 fn cmd_dump_objects(pool_path: &Path, objects: &[String], out: Option<&Path>) -> Result<()> {
+    let (pool, strings, pool_id) = open_pool(pool_path)?;
+    let text: String = objects
+        .iter()
+        .map(|object_id| {
+            match render_object(&pool, &strings, strings.ascii_hash(object_id), object_id) {
+                s if s.is_empty() => format!("# {object_id}: not found in {pool_id}\n"),
+                s => s,
+            }
+        })
+        .collect();
+    emit(&text, out)
+}
+
+/// Open a pool `.db` with the string pools beside it; returns the pool id too.
+fn open_pool(pool_path: &Path) -> Result<(mcd_pbl::Pool, mcd_strings::StringStorage, String)> {
     let (dir, pool_id) = pool_dir_and_stem(pool_path)?;
     let strings = mcd_strings::StringStorage::load(&dir)
         .with_context(|| format!("load string pools from {}", dir.display()))?;
     let pool =
         mcd_pbl::Pool::open(&dir, &pool_id).with_context(|| format!("open pool {pool_id}"))?;
-
-    let mut text = String::new();
-    for object_id in objects {
-        let hash = strings.ascii_hash(object_id);
-        match pool.object(hash) {
-            Some(Ok(bytes)) => match load_object(&bytes, &strings) {
-                Ok(value) => text.push_str(&print_value(&value, object_id)),
-                Err(e) => text.push_str(&format!("# {object_id}: PARSE ERROR: {e}\n")),
-            },
-            Some(Err(e)) => text.push_str(&format!("# {object_id}: DECOMPRESS ERROR: {e}\n")),
-            None => text.push_str(&format!("# {object_id}: not found in {pool_id}\n")),
-        }
-    }
-    emit(&text, out)
+    Ok((pool, strings, pool_id))
 }
 
-fn render_object(pool: &mcd_pbl::Pool, strings: &mcd_strings::StringStorage, hash: u32) -> String {
-    let name = format!("object_{hash:08X}");
+/// One object rendered as indented text; empty when the pool has no such hash.
+fn render_object(
+    pool: &mcd_pbl::Pool,
+    strings: &mcd_strings::StringStorage,
+    hash: u32,
+    name: &str,
+) -> String {
     match pool.object(hash) {
         Some(Ok(bytes)) => match load_object(&bytes, strings) {
-            Ok(value) => print_value(&value, &name),
+            Ok(value) => print_value(&value, name),
             Err(e) => format!("# {name}: PARSE ERROR: {e}\n"),
         },
         Some(Err(e)) => format!("# {name}: DECOMPRESS ERROR: {e}\n"),

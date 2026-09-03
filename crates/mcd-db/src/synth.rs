@@ -1,23 +1,7 @@
-//! Synthesize a representative raw byte buffer for a DOP [`Structure`].
-//!
-//! This is the rough inverse of [`crate::codec`]: instead of decoding bytes
-//! the ECU sent, it *fabricates* a plausible response payload for a DID /
-//! routine-result / freeze-frame structure so an offline fixture can stand
-//! in for a real control module.
-//!
-//! It is deliberately a low-fidelity MVP — the goal is a buffer of the
-//! **correct length** that the decoder accepts without `Error` rows, not
-//! realistic physical values:
-//!
-//! * the buffer is zero-filled, then every leaf parameter carrying a
-//!   `default_value` in the database (notably `CODED-CONST`) is packed in;
-//! * `VALUE` parameters with no default stay zero — they decode to `0` /
-//!   the first TEXTTABLE option, which is fine for clicking through a UI;
-//! * nested structures, end-of-PDU / static / dynamic fields and MUX
-//!   selectors are all sized so the decoder has enough bytes to walk.
-//!
-//! The length is intentionally biased *long*: the codec ignores trailing
-//! bytes but emits `Error` rows when a field runs past the payload.
+//! Fabricate a response payload for a DOP [`Structure`], for offline
+//! fixtures. The goal is the **correct length** (biased long — the codec
+//! ignores trailing bytes but errors on short ones), zero-filled with every
+//! database `default_value` / constant packed in; values are not realistic.
 
 use crate::model::{Dop, LeafDop, Parameter, Structure};
 use crate::scalar;
@@ -135,9 +119,8 @@ fn fill_parameter(p: &Parameter, buf: &mut [u8], base: usize) {
                 }
             }
         }
-        // MUX: leave the switch key and case region zero.  The decoder will
-        // read key 0, pick the matching / default case, and decode its
-        // parameters from the zeroed bytes — good enough for an MVP fixture.
+        // MUX stays zero: the decoder reads key 0 and takes the matching or
+        // default case.
         Some(Dop::Mux { .. }) | None => {}
     }
 }
@@ -156,9 +139,8 @@ fn write_leaf_default(
                 Some(bits) => (bits as usize / 8).min(buf.len().saturating_sub(bp)),
                 None => buf.len().saturating_sub(bp),
             };
-            for (i, &b) in s.as_bytes().iter().take(cap).enumerate() {
-                buf[bp + i] = b;
-            }
+            let n = cap.min(s.len());
+            buf[bp..bp + n].copy_from_slice(&s.as_bytes()[..n]);
         }
         return;
     }

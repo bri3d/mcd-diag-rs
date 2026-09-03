@@ -109,12 +109,11 @@ fn is_block_addressed(variant: &str) -> bool {
 fn matches_engine_pattern(variant: &str) -> bool {
     const FAMILIES: &[&str] = &["TSI", "TFS", "FSI", "MPI", "TMP", "TDI", "SDI", "BTD"];
 
-    let rest = match variant.strip_prefix("EV_ECM") {
-        Some(rest) => rest,
-        None => match variant.strip_prefix("GV_ECM") {
-            Some(rest) => rest,
-            None => return false,
-        },
+    let Some(rest) = variant
+        .strip_prefix("EV_ECM")
+        .or_else(|| variant.strip_prefix("GV_ECM"))
+    else {
+        return false;
     };
     let bytes = rest.as_bytes();
     // Two digits, a three-letter family, then `[0-2]` and `1`.

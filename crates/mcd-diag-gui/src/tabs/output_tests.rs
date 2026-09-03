@@ -1,16 +1,17 @@
 //! Output Tests tab — browse and run the ECU's `0x2F` actuator tests.
 
-use iced::widget::{button, row, rule, scrollable, text, Column};
-use iced::{Element, Length, Task};
+use iced::widget::{button, row, rule, text, Column};
+use iced::{Element, Task};
 
-use mcd_db::encode::encode_option_record;
+use mcd_db::encode::{encode_option_record, hex_bytes};
 
 use crate::message::Message;
-use crate::state::{Catalog, OutputTestRunState, State};
+use crate::security::login_note;
+use crate::state::{Catalog, OutputTestRunState, State, Status};
 use crate::widgets::{
-    filter_bar, list_detail_tab, list_pane, security_login_row, value_input_rows, ListEntry,
+    detail_header, fill_scroll, filter_bar, list_detail_tab, list_pane, option_preview,
+    security_login_row, value_input_rows, ListEntry,
 };
-use mcd_db::encode::hex_bytes;
 
 // ─── View ───────────────────────────────────────────────────────────────────
 
@@ -64,14 +65,11 @@ fn output_test_detail_view(state: &State, did: u32) -> Element<'_, Message> {
     let Some(test) = state.selected_test_def() else {
         return text(format!("0x{did:04X} not in current catalog")).into();
     };
-    let (did_hi, did_lo) = (((did >> 8) & 0xFF), did & 0xFF);
-
-    let mut col = Column::new().spacing(3);
-    col = col.push(text(format!("0x{:04X} — {}", test.did, test.name)).size(16));
-    if let Some(ln) = test.long_name.as_deref().filter(|s| !s.is_empty()) {
-        col = col.push(text(ln).size(12));
-    }
-    col = col.push(rule::horizontal(1));
+    let mut col = Column::new().spacing(3).push(detail_header(
+        test.did,
+        &test.name,
+        test.long_name.as_deref(),
+    ));
 
     // One input widget per editable IO-control-data parameter.
     if let Some(cd) = test.control_data.as_ref() {
@@ -82,24 +80,16 @@ fn output_test_detail_view(state: &State, did: u32) -> Element<'_, Message> {
         }
     }
 
-    // Eligibility + request-frame preview (`2F <DID> 03 <control_state>`).
-    let (eligible, hint): (bool, String) = match test.control_data.as_ref() {
-        None => (
-            true,
-            format!("request: 2F {did_hi:02X} {did_lo:02X} 03  (no control data)"),
-        ),
-        Some(cd) => match encode_option_record(cd, &state.output_tests.inputs) {
-            Ok(None) => (true, format!("request: 2F {did_hi:02X} {did_lo:02X} 03")),
-            Ok(Some(bytes)) => (
-                true,
-                format!(
-                    "request: 2F {did_hi:02X} {did_lo:02X} 03 {}",
-                    hex_bytes(&bytes)
-                ),
-            ),
-            Err(e) => (false, format!("needs user input: {e}")),
+    // Request-frame preview: `2F <DID> 03 <control_state>`.
+    let head = format!("request: 2F {}", hex_bytes(&(did as u16).to_be_bytes()));
+    let (eligible, hint) = option_preview(
+        test.control_data.as_ref(),
+        &state.output_tests.inputs,
+        |bytes| match bytes {
+            Some(b) => format!("{head} 03 {}", hex_bytes(b)),
+            None => format!("{head} 03  (no control data)"),
         },
-    };
+    );
     col = col.push(text(hint).size(12));
 
     col = col.push(security_login_row(state));
@@ -118,7 +108,7 @@ fn output_test_detail_view(state: &State, did: u32) -> Element<'_, Message> {
     col = col.push(row![run_btn, stop_btn].spacing(6));
     col = col.push(text(format!("State: {}", state.ot_run_state.label())).size(12));
 
-    if let Some(raw) = state.output_tests.decode_raw.as_ref() {
+    if let Some(raw) = state.output_tests.raw.as_ref() {
         col = col.push(rule::horizontal(1));
         col = col.push(
             text(format!(
@@ -129,10 +119,7 @@ fn output_test_detail_view(state: &State, did: u32) -> Element<'_, Message> {
             .size(12),
         );
     }
-    scrollable(col)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    fill_scroll(col)
 }
 
 // ─── Ops ────────────────────────────────────────────────────────────────────
@@ -169,30 +156,23 @@ pub fn run_output_test(state: &mut State, did: u32) -> Task<Message> {
     } else {
         (0x03, encoded)
     };
-    let Some(handle) = state.session_handle.clone() else {
+    let Some(handle) = state.handle_or_log("Run output test") else {
         state.ot_run_state = OutputTestRunState::Error("not connected".into());
-        state.log(format!(
-            "Run output test 0x{did:04X} blocked: not connected"
-        ));
         return Task::none();
     };
     // Re-apply the SecurityAccess login (if any) in the test's session.
     let login = state.login.code();
     state.ot_run_state = OutputTestRunState::Starting;
-    state.output_tests.decode_raw = None;
+    state.output_tests.raw = None;
     let state_hex = if control_state.is_empty() {
         "(no control data)".to_string()
     } else {
         hex_bytes(&control_state)
     };
-    let login_note = match login {
-        Some(code) => format!("security login (code {code}), "),
-        None => String::new(),
-    };
     state.log(format!(
-        "Output test 0x{did:04X} RUN — {login_note}2F {:02X} {:02X} {control_parameter:02X} {state_hex}",
-        (did >> 8) & 0xFF,
-        did & 0xFF,
+        "Output test 0x{did:04X} RUN — {}2F {} {control_parameter:02X} {state_hex}",
+        login_note(login),
+        hex_bytes(&(did as u16).to_be_bytes()),
     ));
     Task::future(async move {
         let result = handle
@@ -204,18 +184,14 @@ pub fn run_output_test(state: &mut State, did: u32) -> Task<Message> {
 
 /// "Stop" — send `0x2F <did> 0x00` (returnControlToECU).
 pub fn stop_output_test(state: &mut State, did: u32) -> Task<Message> {
-    let Some(handle) = state.session_handle.clone() else {
+    let Some(handle) = state.handle_or_log("Stop output test") else {
         state.ot_run_state = OutputTestRunState::Error("not connected".into());
-        state.log(format!(
-            "Stop output test 0x{did:04X} blocked: not connected"
-        ));
         return Task::none();
     };
     state.ot_run_state = OutputTestRunState::Stopping;
     state.log(format!(
-        "Output test 0x{did:04X} STOP — 2F {:02X} {:02X} 00",
-        (did >> 8) & 0xFF,
-        did & 0xFF,
+        "Output test 0x{did:04X} STOP — 2F {} 00",
+        hex_bytes(&(did as u16).to_be_bytes()),
     ));
     Task::future(async move {
         let result = handle.io_control(None, did as u16, 0x00, Vec::new()).await;
@@ -226,6 +202,7 @@ pub fn stop_output_test(state: &mut State, did: u32) -> Task<Message> {
 pub fn handle_output_test_run(state: &mut State, result: Result<Vec<u8>, String>) -> Task<Message> {
     match result {
         Ok(echo) => {
+            state.status = Status::Connected;
             state.ot_run_state = OutputTestRunState::Running;
             state.log(format!(
                 "Output test running — ECU echo: {}",
@@ -235,11 +212,11 @@ pub fn handle_output_test_run(state: &mut State, result: Result<Vec<u8>, String>
                     hex_bytes(&echo)
                 },
             ));
-            state.output_tests.decode_raw = Some(echo);
+            state.output_tests.raw = Some(echo);
         }
         Err(e) => {
-            state.ot_run_state = OutputTestRunState::Error(e.clone());
             state.log(format!("Output test run failed: {e}"));
+            test_failed(state, e);
         }
     }
     Task::none()
@@ -251,14 +228,21 @@ pub fn handle_output_test_stop(
 ) -> Task<Message> {
     match result {
         Ok(echo) => {
+            state.status = Status::Connected;
             state.ot_run_state = OutputTestRunState::Stopped;
-            state.output_tests.decode_raw = Some(echo);
+            state.output_tests.raw = Some(echo);
             state.log("Output test stopped — control returned to ECU");
         }
         Err(e) => {
-            state.ot_run_state = OutputTestRunState::Error(e.clone());
             state.log(format!("Output test stop failed: {e}"));
+            test_failed(state, e);
         }
     }
     Task::none()
+}
+
+/// A 0x2F request failed on the wire: shown on the tab and in the status bar.
+fn test_failed(state: &mut State, e: String) {
+    state.ot_run_state = OutputTestRunState::Error(e.clone());
+    state.status = Status::Error(e);
 }

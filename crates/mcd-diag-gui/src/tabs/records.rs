@@ -2,20 +2,20 @@
 //! for both record catalogs (selected by `RecordKind`). Both are read via
 //! UDS 0x22 and written via UDS 0x2E, preceded by the fingerprint writes.
 
-use iced::widget::{button, column, row, rule, scrollable, text, Column};
-use iced::{Element, Length, Task};
+use iced::widget::{button, column, row, rule, text, Column};
+use iced::{Element, Task};
 
 use mcd_db::codec::decode_structure_into;
-use mcd_db::encode::{encode_option_record, prefill_inputs};
+use mcd_db::encode::{encode_option_record, hex_bytes, prefill_inputs};
 
 use crate::fingerprint::{fingerprint_summary, fingerprint_writes};
-use crate::message::{Message, RecordReadOutcome};
+use crate::message::{Message, ReadOutcome};
+use crate::security::login_note;
 use crate::state::{RecordKind, State, Status, WriteConfirm};
 use crate::widgets::{
-    decoded_table, filter_bar, list_detail_tab, list_pane, record_hint, security_login_row,
-    strip_html, value_input_rows, workshop_code_row, ListEntry,
+    detail_header, fill_scroll, filter_bar, list_detail_tab, list_pane, raw_and_decoded,
+    record_hint, security_login_row, value_input_rows, workshop_code_row, ListEntry,
 };
-use mcd_db::encode::hex_bytes;
 
 // ─── View ───────────────────────────────────────────────────────────────────
 
@@ -44,20 +44,15 @@ pub fn view(state: &State, kind: RecordKind) -> Element<'_, Message> {
         let entries = records
             .iter()
             .map(|rec| {
-                ListEntry {
-                    hint: record_hint(rec.did, rec),
-                    ..ListEntry::for_record(
-                        rec.did,
-                        rec.display_name().unwrap_or(""),
-                        None,
-                        Message::Selected(catalog, rec.did),
-                    )
-                }
+                ListEntry::for_record(
+                    rec.did,
+                    rec.display_name().unwrap_or(""),
+                    None,
+                    Message::Selected(catalog, rec.did),
+                )
+                .hint(record_hint(rec.did, rec))
                 .selected(tab.selected == Some(rec.did))
-                .read(Some(match kind {
-                    RecordKind::Adapt => Message::ReadAdapt(rec.did),
-                    RecordKind::Coding => Message::ReadCoding(rec.did),
-                }))
+                .read(Some(Message::ReadRecord(kind, rec.did)))
             })
             .collect();
         list_pane(entries, &filter_lc, busy, "(no records match the filter)")
@@ -82,34 +77,19 @@ fn record_detail_view(state: &State, kind: RecordKind, did: u32) -> Element<'_, 
         return text(format!("0x{did:04X} not in catalog")).into();
     };
     let tab = state.catalog(kind.catalog());
-    let (decode_raw, decode) = (tab.decode_raw.as_ref(), &tab.decode);
 
-    let mut col = Column::new().spacing(3);
-    col = col.push(
-        text(format!(
-            "0x{:04X} — {}",
+    let mut col = Column::new()
+        .spacing(3)
+        .push(detail_header(
             def.did,
-            def.display_name().unwrap_or("")
+            def.display_name().unwrap_or(""),
+            def.description.as_deref(),
         ))
-        .size(16),
-    );
-    if let Some(desc) = def.description.as_deref().filter(|s| !s.is_empty()) {
-        col = col.push(text(strip_html(desc)).size(12));
-    }
-    col = col.push(rule::horizontal(1));
-    if let Some(raw) = decode_raw {
-        col = col.push(text(format!("Raw ({} bytes): {}", raw.len(), hex_bytes(raw))).size(12));
-    }
-    col = col.push(rule::horizontal(1));
-    if decode.is_empty() {
-        col = col.push(text("(no live read yet — click Read)").size(12));
-    } else {
-        col = col.push(decoded_table(decode, 12.0));
-    }
+        .push(raw_and_decoded(tab.raw.as_deref(), &tab.decoded));
 
     // Write section — only meaningful once read, since the inputs are
     // pre-filled from the live values.
-    if decode_raw.is_some() {
+    if tab.raw.is_some() {
         col = col.push(rule::horizontal(1));
         col = col.push(text("Edit values:").size(13));
         let rows = value_input_rows(&def.structure, &tab.inputs, move |idx, value| {
@@ -125,10 +105,7 @@ fn record_detail_view(state: &State, kind: RecordKind, did: u32) -> Element<'_, 
         col = col.push(security_login_row(state));
         col = col.push(write_controls(state, kind, did));
     }
-    scrollable(col)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    fill_scroll(col)
 }
 
 /// The "Write…" button, or — when a write for this exact record is staged —
@@ -137,10 +114,7 @@ fn write_controls(state: &State, kind: RecordKind, did: u32) -> Element<'static,
     let busy = state.status.is_busy();
     match state.write_confirm.as_ref() {
         Some(c) if c.kind == kind && c.did == did => {
-            let login_note = match c.login {
-                Some(code) => format!("log in (code {code}), "),
-                None => String::new(),
-            };
+            let login_note = login_note(c.login);
             let summary = if c.fingerprint.is_empty() {
                 format!(
                     "Will {login_note}write 0x{did:04X} = {}",
@@ -168,63 +142,46 @@ fn write_controls(state: &State, kind: RecordKind, did: u32) -> Element<'static,
 
 // ─── Ops: read (UDS 0x22) ───────────────────────────────────────────────────
 
-pub fn read_adapt(state: &mut State, did: u32) -> Task<Message> {
-    read_record(state, did, true)
-}
-
-pub fn read_coding(state: &mut State, did: u32) -> Task<Message> {
-    read_record(state, did, false)
-}
-
-fn read_record(state: &mut State, did: u32, is_adapt: bool) -> Task<Message> {
-    let Some(handle) = state.session_handle.clone() else {
-        state.log("Read record: not connected");
+pub fn read_record(state: &mut State, kind: RecordKind, did: u32) -> Task<Message> {
+    let Some(handle) = state.handle_or_log("Read record") else {
         return Task::none();
     };
-    state.status = if is_adapt {
-        Status::READING_ADAPT
-    } else {
-        Status::READING_CODING
-    };
-    state.log(format!(
-        "Reading {} DID 0x{did:04X}…",
-        if is_adapt { "adaptation" } else { "coding" }
-    ));
+    state.status = kind.reading_status();
+    state.log(format!("Reading {} DID 0x{did:04X}…", kind.label()));
     Task::future(async move {
-        let outcome = handle
+        let result = handle
             .read_did(did as u16)
             .await
-            .map(|raw| RecordReadOutcome { did, raw });
-        if is_adapt {
-            Message::AdaptReadResult(outcome)
-        } else {
-            Message::CodingReadResult(outcome)
-        }
+            .map(|raw| ReadOutcome { did, raw });
+        Message::RecordReadResult { kind, result }
     })
 }
 
 pub fn handle_record_read(
     state: &mut State,
     kind: RecordKind,
-    result: Result<RecordReadOutcome, String>,
+    result: Result<ReadOutcome, String>,
 ) -> Task<Message> {
-    state.status = Status::Connected;
     let label = kind.label();
     match result {
         Ok(o) => {
+            state.status = Status::Connected;
             state.log(format!("{label} 0x{:04X}: {} bytes", o.did, o.raw.len()));
             // Cloned so the catalog borrow ends before the tab is written.
             let def = state.record_def(kind, o.did).map(|d| d.structure.clone());
             let tab = state.catalog_mut(kind.catalog());
             tab.select(o.did);
-            tab.decode_raw = Some(o.raw.clone());
+            tab.raw = Some(o.raw.clone());
             if let Some(structure) = def {
-                tab.decode = decode_structure_into(&structure, &o.raw);
+                tab.decoded = decode_structure_into(&structure, &o.raw);
                 // Seed the edit fields so edits happen in place.
                 tab.inputs = prefill_inputs(&structure, &o.raw);
             }
         }
-        Err(e) => state.log(format!("{label} read failed: {e}")),
+        Err(e) => {
+            state.log(format!("{label} read failed: {e}"));
+            state.status = Status::Error(e);
+        }
     }
     Task::none()
 }
@@ -288,9 +245,8 @@ pub fn write_record(state: &mut State) -> Task<Message> {
     let Some(confirm) = state.write_confirm.take() else {
         return Task::none();
     };
-    let Some(handle) = state.session_handle.clone() else {
+    let Some(handle) = state.handle_or_log("Write") else {
         state.status = Status::Error("not connected".into());
-        state.log("Write blocked: not connected");
         return Task::none();
     };
     let WriteConfirm {
@@ -300,10 +256,7 @@ pub fn write_record(state: &mut State) -> Task<Message> {
         fingerprint,
         login,
     } = confirm;
-    let login_note = match login {
-        Some(code) => format!("security login (code {code}), "),
-        None => String::new(),
-    };
+    let login_note = login_note(login);
     if fingerprint.is_empty() {
         state.log(format!(
             "Writing {login_note}{} 0x{did:04X} = {}",
@@ -340,14 +293,11 @@ pub fn handle_write_result(
                 kind.label()
             ));
             // Re-read so the detail pane reflects what actually stuck.
-            match kind {
-                RecordKind::Adapt => read_record(state, did, true),
-                RecordKind::Coding => read_record(state, did, false),
-            }
+            read_record(state, kind, did)
         }
         Err(e) => {
-            state.status = Status::Connected;
             state.log(format!("Write {} 0x{did:04X} failed: {e}", kind.label()));
+            state.status = Status::Error(e);
             Task::none()
         }
     }

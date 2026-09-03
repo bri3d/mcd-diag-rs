@@ -11,10 +11,10 @@ use serde_json::{json, Value as J};
 use crate::error::Result;
 use crate::project::Project;
 
-pub(crate) use helpers::to_json;
+pub(crate) use helpers::{bytes_hex, to_json};
 use helpers::{
-    bytes_hex, coeffs, field, fmt_f64, has, perr, polynomial_to_string, req, req_int, req_str,
-    strip_e, strip_limit, JMap,
+    coeffs, field, fmt_f64, has, perr, polynomial_to_string, req, req_int, req_str, strip_e,
+    strip_limit, JMap,
 };
 
 /// Build a `{data_type, value}` JSON object from an `MCDValue`, stripping the
@@ -24,22 +24,50 @@ fn mcd_typed_value(mcd: &Value) -> Result<J> {
     Ok(json!({ "data_type": strip_e(dt), "value": to_json(req(mcd, "value")?) }))
 }
 
-/// Extract a `{type, value}` JSON limit from a `DB_LIMIT` (or `Null`),
-/// verifying the value's data type matches `expected` (without the `e`).
-fn db_limit(limit: &Value, expected: &str, ctx: &str) -> Result<J> {
-    if limit.is_null() {
-        return Ok(json!({ "type": "INFINITE", "value": J::Null }));
+/// A parameter's `default_mcd_value` as `{data_type, value}`; `kind` names
+/// the parameter type and `what` the ODX default in error messages.
+fn typed_default(default_mcd: &Value, kind: &str, what: &str) -> Result<J> {
+    if default_mcd.is_null() {
+        return Err(perr(format!("{kind} has no default")));
     }
-    let ty = strip_limit(req_str(limit, "limit_type")?);
+    let dt = req_str(default_mcd, "data_type")?;
+    if !dt.starts_with("eA_") {
+        return Err(perr(format!("strange {what} type: {dt}")));
+    }
+    mcd_typed_value(default_mcd)
+}
+
+/// Whether an MCD data-type token (`eA_UINT32`) names `expected` (`A_UINT32`).
+fn is_type(dt: &str, expected: &str) -> bool {
+    dt.strip_prefix('e') == Some(expected)
+}
+
+fn infinite() -> J {
+    json!({ "type": "INFINITE", "value": J::Null })
+}
+
+/// A `{type, value}` limit from a limit-type token and its `MCDValue`, the
+/// value's data type checked against `expected` (without the `e`).
+fn limit_json(limit_type: &str, mcd: &Value, expected: &str, ctx: &str) -> Result<J> {
+    let ty = strip_limit(limit_type);
     if ty == "INFINITE" {
-        return Ok(json!({ "type": "INFINITE", "value": J::Null }));
+        return Ok(infinite());
     }
-    let mcd = req(limit, "mcd_value")?;
     let dt = req_str(mcd, "data_type")?;
-    if dt != format!("e{expected}") {
-        return Err(perr(format!("{ctx}: limit data type {dt} != e{expected}")));
+    if !is_type(dt, expected) {
+        return Err(perr(format!("{ctx} data type {dt} != e{expected}")));
     }
     Ok(json!({ "type": ty, "value": to_json(req(mcd, "value")?) }))
+}
+
+/// A `{type, value}` limit from a `DB_LIMIT` (`Null` = infinite).
+fn db_limit(limit: &Value, expected: &str, ctx: &str) -> Result<J> {
+    if limit.is_null() {
+        return Ok(infinite());
+    }
+    let limit_type = req_str(limit, "limit_type")?;
+    let ctx = format!("{ctx}: limit");
+    limit_json(limit_type, req(limit, "mcd_value")?, expected, &ctx)
 }
 
 /// The four `{coded,physical}_{lower,upper}_limit` JSON objects of a
@@ -103,7 +131,7 @@ fn linear_terms(numerator: &[f64], denominator: &[f64]) -> Result<(String, Strin
 }
 
 /// Parse one MCD object into the normalized JSON `structure` form.
-pub fn parse_dop(project: &Project, layers: &[Value], dop: &Value) -> Result<J> {
+pub fn parse_dop(project: &Project, layers: &[&Value], dop: &Value) -> Result<J> {
     let object_type = req_str(dop, "#OBJECT_TYPE")?;
     let mut out = JMap::new();
 
@@ -217,7 +245,7 @@ pub fn parse_dop(project: &Project, layers: &[Value], dop: &Value) -> Result<J> 
 }
 
 /// Load and parse a FIELD's referenced BASIC-STRUCTURE.
-fn parse_field_structure(project: &Project, layers: &[Value], dop: &Value) -> Result<J> {
+fn parse_field_structure(project: &Project, layers: &[&Value], dop: &Value) -> Result<J> {
     let struct_dop = project.load_object_by_reference(req(dop, "structure_ref")?)?;
     if req_str(&struct_dop, "#OBJECT_TYPE")? != "MCD_DB_PARAMETER_STRUCTURE" {
         return Err(perr("field structure_ref is not a BASIC-STRUCTURE"));
@@ -225,7 +253,12 @@ fn parse_field_structure(project: &Project, layers: &[Value], dop: &Value) -> Re
     parse_dop(project, layers, &struct_dop)
 }
 
-fn parse_parameter(project: &Project, layers: &[Value], dop: &Value, out: &mut JMap) -> Result<()> {
+fn parse_parameter(
+    project: &Project,
+    layers: &[&Value],
+    dop: &Value,
+    out: &mut JMap,
+) -> Result<()> {
     out.insert("type".into(), "PARAMETER".into());
     out.insert("long_name".into(), to_json(req(dop, "long_name")?));
     out.insert("long_name_id".into(), to_json(req(dop, "long_name_id")?));
@@ -259,11 +292,10 @@ fn parse_parameter(project: &Project, layers: &[Value], dop: &Value, out: &mut J
             out.insert("parameter_type".into(), "VALUE".into());
             out.insert("default_value".into(), J::Null);
             if !default_mcd.is_null() {
-                let dt = req_str(default_mcd, "data_type")?;
-                if !dt.starts_with("eA_") {
-                    return Err(perr(format!("strange PHYSICAL-DEFAULT-VALUE type: {dt}")));
-                }
-                out.insert("default_value".into(), mcd_typed_value(default_mcd)?);
+                out.insert(
+                    "default_value".into(),
+                    typed_default(default_mcd, "VALUE", "PHYSICAL-DEFAULT-VALUE")?,
+                );
             }
             let dop_field = match project.load_dop_without_pool_id(layers, db_object_ref) {
                 Ok(parameter_dop) => parse_dop(project, layers, &parameter_dop)?,
@@ -280,14 +312,10 @@ fn parse_parameter(project: &Project, layers: &[Value], dop: &Value, out: &mut J
         }
         "eRESERVED" => {
             out.insert("parameter_type".into(), "RESERVED".into());
-            if default_mcd.is_null() {
-                return Err(perr("RESERVED has no default"));
-            }
-            let dt = req_str(default_mcd, "data_type")?;
-            if !dt.starts_with("eA_") {
-                return Err(perr(format!("strange DEFAULT-VALUE type: {dt}")));
-            }
-            out.insert("default_value".into(), mcd_typed_value(default_mcd)?);
+            out.insert(
+                "default_value".into(),
+                typed_default(default_mcd, "RESERVED", "DEFAULT-VALUE")?,
+            );
             if !db_object_ref.is_null() {
                 return Err(perr("RESERVED references DOP"));
             }
@@ -298,14 +326,10 @@ fn parse_parameter(project: &Project, layers: &[Value], dop: &Value, out: &mut J
         }
         "eCODED_CONST" => {
             out.insert("parameter_type".into(), "CODED-CONST".into());
-            if default_mcd.is_null() {
-                return Err(perr("CODED-CONST has no default"));
-            }
-            let dt = req_str(default_mcd, "data_type")?;
-            if !dt.starts_with("eA_") {
-                return Err(perr(format!("strange CODED-DEFAULT-VALUE type: {dt}")));
-            }
-            out.insert("constant".into(), mcd_typed_value(default_mcd)?);
+            out.insert(
+                "constant".into(),
+                typed_default(default_mcd, "CODED-CONST", "CODED-DEFAULT-VALUE")?,
+            );
             if !db_object_ref.is_null() {
                 return Err(perr("CODED-CONST references DOP"));
             }
@@ -316,14 +340,10 @@ fn parse_parameter(project: &Project, layers: &[Value], dop: &Value, out: &mut J
         }
         "ePHYS_CONST" => {
             out.insert("parameter_type".into(), "PHYS-CONST".into());
-            if default_mcd.is_null() {
-                return Err(perr("PHYS-CONST has no default"));
-            }
-            let dt = req_str(default_mcd, "data_type")?;
-            if !dt.starts_with("eA_") {
-                return Err(perr(format!("strange PHYSICAL-DEFAULT-VALUE type: {dt}")));
-            }
-            out.insert("constant".into(), mcd_typed_value(default_mcd)?);
+            out.insert(
+                "constant".into(),
+                typed_default(default_mcd, "PHYS-CONST", "PHYSICAL-DEFAULT-VALUE")?,
+            );
             let parameter_dop = project.load_dop_without_pool_id(layers, db_object_ref)?;
             out.insert("dop".into(), parse_dop(project, layers, &parameter_dop)?);
         }
@@ -337,10 +357,9 @@ fn parse_parameter(project: &Project, layers: &[Value], dop: &Value, out: &mut J
             let parameter_dop = project.load_dop_without_pool_id(layers, db_object_ref)?;
             out.insert("dop".into(), parse_dop(project, layers, &parameter_dop)?);
         }
-        // LENGTH-KEY (MCD-2D V2.2 §7.3.5.3): holds the encoded length of a
-        // sibling variable-length parameter (paired by `length_key_short_name`).
-        // Captured for completeness; the runtime encoder rejects structures
-        // containing one rather than auto-filling the length.
+        // LENGTH-KEY: the encoded length of a sibling variable-length
+        // parameter (paired by `length_key_short_name`); the runtime encoder
+        // fills it.
         "eLENGTH_KEY" => {
             out.insert("parameter_type".into(), "LENGTH-KEY".into());
             out.insert("default_value".into(), J::Null);
@@ -349,10 +368,9 @@ fn parse_parameter(project: &Project, layers: &[Value], dop: &Value, out: &mut J
                 load_referenced_dop_or_error(project, layers, db_object_ref),
             );
         }
-        // DYNAMIC (MCD-2D V2.2 §7.3.5.5): free-form, layout externally defined.
-        // Every observed instance is an unfinished placeholder contributing zero
-        // bytes. Captured so the containing routine still appears in the GUI;
-        // the encoder rejects structures containing one.
+        // DYNAMIC: layout externally defined; every observed instance is a
+        // zero-byte placeholder. Kept so the containing routine still lists;
+        // the encoder rejects it.
         "eDYNAMIC" => {
             out.insert("parameter_type".into(), "DYNAMIC".into());
             out.insert("default_value".into(), J::Null);
@@ -377,12 +395,10 @@ fn parse_parameter(project: &Project, layers: &[Value], dop: &Value, out: &mut J
     Ok(())
 }
 
-/// Resolve a `db_object_ref` to a parsed DOP, swallowing both lookup failures
-/// and downstream parse errors as `{ "#error": ... }`. Used by LENGTH-KEY /
-/// DYNAMIC parameters, where the referenced DOP is informational only — the
-/// runtime encoder rejects the containing structure anyway, so a deep parse
-/// failure must not bring down the rest of the routine.
-fn load_referenced_dop_or_error(project: &Project, layers: &[Value], db_object_ref: &Value) -> J {
+/// Resolve a `db_object_ref` to a parsed DOP, turning lookup and parse
+/// failures into `{ "#error": ... }` so a LENGTH-KEY / DYNAMIC parameter's
+/// informational DOP cannot take the routine down with it.
+fn load_referenced_dop_or_error(project: &Project, layers: &[&Value], db_object_ref: &Value) -> J {
     if db_object_ref.is_null() {
         return J::Null;
     }
@@ -416,7 +432,27 @@ fn reinterpret(dop: &Value, reserved: bool) -> Value {
 
 fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Result<()> {
     out.insert("type".into(), "DOP".into());
+    let coded = parse_diag_coded_type(dop, out)?;
+    let physical = parse_physical_type(dop, out)?;
+    if has(dop, "units_ref") {
+        let units_ref = req(dop, "units_ref")?;
+        let units = if units_ref.is_null() {
+            J::Null
+        } else {
+            parse_unit(project, units_ref)?
+        };
+        out.insert("units".into(), units);
+    }
+    parse_constraints(project, dop, &coded, physical.as_deref(), out)?;
+    if has(dop, "compu_method") {
+        parse_compu_method(req(dop, "compu_method")?, &coded, physical.as_deref(), out)?;
+    }
+    Ok(())
+}
 
+/// DIAG-CODED-TYPE: the coded base type, length/mask, encoding and byte
+/// order. Returns the coded base data type (`A_UINT32`, …).
+fn parse_diag_coded_type(dop: &Value, out: &mut JMap) -> Result<String> {
     let dct = req(dop, "diag_coded_type")?;
     if req(dct, "is_condensed")?.as_bool() == Some(true) {
         return Err(perr("parameter is CONDENSED"));
@@ -433,7 +469,7 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
 
     let dct_type = req_str(dct, "type")?;
     let mut bit_length: Option<i64> = None;
-    let mut bit_mask: Option<Vec<u8>> = None;
+    let mut has_bit_mask = false;
     match dct_type {
         "eLEADING_LENGTH_INFO_TYPE" => {
             out.insert("diag_coded_type".into(), "LEADING-LENGTH-INFO-TYPE".into());
@@ -460,6 +496,12 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
             if coded == "A_UNICODE2STRING" && (min_length % 2 != 0 || max_length % 2 != 0) {
                 return Err(perr("MIN/MAX-LENGTH for A_UNICODE2STRING should be even"));
             }
+            if !matches!(
+                coded.as_str(),
+                "A_BYTEFIELD" | "A_ASCIISTRING" | "A_UNICODE2STRING" | "A_UTF8STRING"
+            ) {
+                return Err(perr(format!("MIN-MAX-LENGTH-TYPE not allowed for {coded}")));
+            }
         }
         "eSTANDARD_LENGTH_TYPE" => {
             out.insert("diag_coded_type".into(), "STANDARD-LENGTH-TYPE".into());
@@ -473,17 +515,12 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
             if mask.is_empty() {
                 out.insert("bit_mask".into(), J::Null);
             } else {
-                bit_mask = Some(mask.to_vec());
+                has_bit_mask = true;
                 out.insert("bit_mask".into(), J::String(bytes_hex(mask)));
             }
         }
-        // PARAM-LENGTH-INFO-TYPE (MCD-2D §7.3.6.1): the parameter's bit
-        // length is supplied at runtime by a sibling LENGTH-KEY parameter
-        // (carried as the embedded `length_key_parameter`). The DCT itself
-        // stores a placeholder `bit_length: 0`. We record the length-key
-        // reference for inspection but the encoder treats such structures
-        // as unsupported (their containing LENGTH-KEY / DYNAMIC-LENGTH-FIELD
-        // parameter is already rejected).
+        // PARAM-LENGTH-INFO-TYPE: bit length comes from a sibling LENGTH-KEY
+        // at runtime; the DCT stores a placeholder 0.
         "ePARAM_LENGTH_INFO_TYPE" => {
             out.insert("diag_coded_type".into(), "PARAM-LENGTH-INFO-TYPE".into());
             out.insert("bit_length".into(), J::Null);
@@ -497,29 +534,17 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
         t => return Err(perr(format!("unknown DIAG-CODED-TYPE type: {t}"))),
     }
 
-    if dct_type == "eMIN_MAX_LENGTH_TYPE" {
-        if !matches!(
-            coded.as_str(),
-            "A_BYTEFIELD" | "A_ASCIISTRING" | "A_UNICODE2STRING" | "A_UTF8STRING"
-        ) {
-            return Err(perr(format!("MIN-MAX-LENGTH-TYPE not allowed for {coded}")));
-        }
-    } else if dct_type == "ePARAM_LENGTH_INFO_TYPE" {
-        // Bit length is determined at runtime by the referenced LENGTH-KEY
-        // parameter; no fixed-length validation applies here.
-    } else {
-        let bl = bit_length.unwrap();
+    // Fixed-length types: the length must suit the coded type.
+    if let Some(bl) = bit_length {
         if coded == "A_FLOAT32" && bl != 32 {
             return Err(perr("BIT-LENGTH for A_FLOAT32 must be 32"));
         }
         if coded == "A_FLOAT64" && bl != 64 {
             return Err(perr("BIT-LENGTH for A_FLOAT64 must be 64"));
         }
-        // ODX requires a whole number of characters here, but VW ships leaves
-        // that do not comply — `DOP_ASCLL105BI` (105 bits) on the OCU, whose
-        // very name says the length is deliberate. Rejecting it would drop the
-        // ECU variant's entire section, so record the violation and keep going;
-        // the consumer reads `bit_length / 8` bytes and ignores the remainder.
+        // VW ships ASCII leaves with non-byte-multiple lengths (e.g.
+        // DOP_ASCLL105BI); record instead of reject so the section survives.
+        // Consumers read bit_length / 8 bytes.
         if matches!(coded.as_str(), "A_ASCIISTRING" | "A_UTF8STRING") && bl % 8 != 0 {
             out.insert(
                 "#error".into(),
@@ -544,13 +569,10 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
     }
 
     let mut encoding = strip_e(req_str(dct, "encoding")?).replace('_', "-");
-    if bit_mask.is_some() && !matches!(coded.as_str(), "A_UINT32" | "A_INT32" | "A_BYTEFIELD") {
+    if has_bit_mask && !matches!(coded.as_str(), "A_UINT32" | "A_INT32" | "A_BYTEFIELD") {
         return Err(perr(format!("type {coded} has BIT-MASK")));
     }
-    // A stricter reading would reject any non-`BCD-UP` `A_BYTEFIELD` whose
-    // BIT-MASK is not all-ones — a conservative check that aborts the entire
-    // project dump. A non-trivial mask is harmless (the consumer applies it),
-    // so it is accepted here; the actual mask was already recorded above.
+    // Any BIT-MASK is accepted; the consumer applies it.
     if encoding == "NONE" && matches!(coded.as_str(), "A_FLOAT32" | "A_FLOAT64") {
         encoding = "IEEE754".to_string();
     }
@@ -571,7 +593,7 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
     if !encoding_ok {
         return Err(perr(format!("invalid ENCODING for {coded}: {encoding}")));
     }
-    out.insert("encoding".into(), J::String(encoding.clone()));
+    out.insert("encoding".into(), J::String(encoding));
     out.insert(
         "endianness".into(),
         if req(dct, "is_high_low_byte_order")?.as_bool() == Some(true) {
@@ -580,118 +602,120 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
             "little".into()
         },
     );
+    Ok(coded)
+}
 
-    // PHYSICAL-TYPE
-    let mut physical: Option<String> = None;
-    if has(dop, "physical_type") {
-        let pt = req(dop, "physical_type")?;
-        let phys_mcd = req_str(pt, "base_data_type_as_mcd_data_type")?;
-        if !phys_mcd.starts_with("eA_") {
-            return Err(perr(format!(
-                "strange PHYSICAL-TYPE BASE-DATA-TYPE: {phys_mcd}"
-            )));
-        }
-        let phys = strip_e(phys_mcd).to_string();
-        out.insert("physical_base_data_type".into(), J::from(phys.as_str()));
-        if phys == "A_BITFIELD" {
-            return Err(perr("encountered A_BITFIELD as physical type"));
-        }
-        let radix = req_int(pt, "display_radix")?;
-        if !matches!(radix, 2 | 8 | 10 | 16) {
-            return Err(perr(format!("invalid DISPLAY-RADIX: {radix}")));
-        }
-        out.insert(
-            "display_radix".into(),
-            if phys == "A_UINT32" {
-                J::from(radix)
-            } else {
-                J::Null
-            },
-        );
-        let precision = if req(pt, "is_precision_available")?.as_bool() == Some(true) {
-            Some(req_int(pt, "precision")?)
-        } else {
-            None
-        };
-        if precision.is_some() && !matches!(phys.as_str(), "A_FLOAT32" | "A_FLOAT64") {
-            return Err(perr(format!(
-                "PRECISION available for non-FLOAT type {phys}"
-            )));
-        }
-        out.insert(
-            "precision".into(),
-            precision.map(J::from).unwrap_or(J::Null),
-        );
-        physical = Some(phys);
+/// PHYSICAL-TYPE, when present: base type, display radix and precision.
+/// Returns the physical base data type.
+fn parse_physical_type(dop: &Value, out: &mut JMap) -> Result<Option<String>> {
+    if !has(dop, "physical_type") {
+        return Ok(None);
     }
-
-    // UNIT
-    if has(dop, "units_ref") {
-        let units_ref = req(dop, "units_ref")?;
-        if units_ref.is_null() {
-            out.insert("units".into(), J::Null);
-        } else {
-            let unit = project.load_object_by_reference(units_ref)?;
-            let mut u = JMap::new();
-            for k in ["long_name", "long_name_id", "description", "display_name"] {
-                u.insert(k.into(), to_json(req(&unit, k)?));
-            }
-            u.insert(
-                "factor_si_to_unit".into(),
-                to_json(req(&unit, "factor_si_to_unit")?),
-            );
-            u.insert(
-                "offset_si_to_unit".into(),
-                to_json(req(&unit, "offset_si_to_unit")?),
-            );
-            let pd = req(&unit, "physical_dimension")?;
-            if pd.is_null() {
-                u.insert("si_unit".into(), J::Null);
-            } else {
-                let mut si = JMap::new();
-                for k in [
-                    "length_exponent",
-                    "mass_exponent",
-                    "time_exponent",
-                    "current_exponent",
-                    "temperature_exponent",
-                    "molar_amount_exponent",
-                    "luminous_intensity_exponent",
-                ] {
-                    si.insert(k.into(), to_json(req(pd, k)?));
-                }
-                u.insert("si_unit".into(), J::Object(si));
-            }
-            out.insert("units".into(), J::Object(u));
-        }
+    let pt = req(dop, "physical_type")?;
+    let phys_mcd = req_str(pt, "base_data_type_as_mcd_data_type")?;
+    if !phys_mcd.starts_with("eA_") {
+        return Err(perr(format!(
+            "strange PHYSICAL-TYPE BASE-DATA-TYPE: {phys_mcd}"
+        )));
     }
+    let phys = strip_e(phys_mcd).to_string();
+    out.insert("physical_base_data_type".into(), J::from(phys.as_str()));
+    if phys == "A_BITFIELD" {
+        return Err(perr("encountered A_BITFIELD as physical type"));
+    }
+    let radix = req_int(pt, "display_radix")?;
+    if !matches!(radix, 2 | 8 | 10 | 16) {
+        return Err(perr(format!("invalid DISPLAY-RADIX: {radix}")));
+    }
+    out.insert(
+        "display_radix".into(),
+        if phys == "A_UINT32" {
+            J::from(radix)
+        } else {
+            J::Null
+        },
+    );
+    let precision = if req(pt, "is_precision_available")?.as_bool() == Some(true) {
+        Some(req_int(pt, "precision")?)
+    } else {
+        None
+    };
+    if precision.is_some() && !matches!(phys.as_str(), "A_FLOAT32" | "A_FLOAT64") {
+        return Err(perr(format!(
+            "PRECISION available for non-FLOAT type {phys}"
+        )));
+    }
+    out.insert(
+        "precision".into(),
+        precision.map(J::from).unwrap_or(J::Null),
+    );
+    Ok(Some(phys))
+}
 
-    // INTERNAL-CONSTR
+/// The referenced `MCD_DB_UNIT` with its SI dimension.
+fn parse_unit(project: &Project, units_ref: &Value) -> Result<J> {
+    let unit = project.load_object_by_reference(units_ref)?;
+    let mut u = JMap::new();
+    for k in [
+        "long_name",
+        "long_name_id",
+        "description",
+        "display_name",
+        "factor_si_to_unit",
+        "offset_si_to_unit",
+    ] {
+        u.insert(k.into(), to_json(req(&unit, k)?));
+    }
+    let pd = req(&unit, "physical_dimension")?;
+    let si_unit = if pd.is_null() {
+        J::Null
+    } else {
+        let mut si = JMap::new();
+        for k in [
+            "length_exponent",
+            "mass_exponent",
+            "time_exponent",
+            "current_exponent",
+            "temperature_exponent",
+            "molar_amount_exponent",
+            "luminous_intensity_exponent",
+        ] {
+            si.insert(k.into(), to_json(req(pd, k)?));
+        }
+        J::Object(si)
+    };
+    u.insert("si_unit".into(), si_unit);
+    Ok(J::Object(u))
+}
+
+/// INTERNAL-CONSTR and PHYS-CONSTR, each when the DOP carries the reference.
+fn parse_constraints(
+    project: &Project,
+    dop: &Value,
+    coded: &str,
+    physical: Option<&str>,
+    out: &mut JMap,
+) -> Result<()> {
     if has(dop, "internal_constraint_ref") {
         let ic_ref = req(dop, "internal_constraint_ref")?;
-        if ic_ref.is_null() {
-            out.insert("internal_constraint".into(), J::Null);
+        let ic = if ic_ref.is_null() {
+            J::Null
         } else {
             let ic = project.load_object_by_reference(ic_ref)?;
             if req(&ic, "is_computed")?.as_bool() == Some(true) {
                 return Err(perr("IC should not be computed"));
             }
-            out.insert(
-                "internal_constraint".into(),
-                interval_constraint(&ic, &coded, false)?,
-            );
-        }
+            interval_constraint(&ic, coded, false)?
+        };
+        out.insert("internal_constraint".into(), ic);
     }
 
-    // PHYS-CONSTR
     if has(dop, "physical_constraint_ref") {
         let pc_ref = req(dop, "physical_constraint_ref")?;
-        if pc_ref.is_null() {
-            out.insert("physical_constraint".into(), J::Null);
+        let pc = if pc_ref.is_null() {
+            J::Null
         } else {
-            let phys = physical
-                .as_deref()
-                .ok_or_else(|| perr("PC without physical type"))?;
+            let phys = physical.ok_or_else(|| perr("PC without physical type"))?;
             if !matches!(
                 phys,
                 "A_INT32" | "A_UINT32" | "A_FLOAT32" | "A_FLOAT64" | "A_BYTEFIELD"
@@ -704,16 +728,9 @@ fn parse_dop_simple_base(project: &Project, dop: &Value, out: &mut JMap) -> Resu
             if req(&pc, "is_computed")?.as_bool() != Some(true) {
                 return Err(perr("PC should be computed"));
             }
-            out.insert(
-                "physical_constraint".into(),
-                interval_constraint(&pc, phys, true)?,
-            );
-        }
-    }
-
-    // COMPU-METHOD
-    if has(dop, "compu_method") {
-        parse_compu_method(req(dop, "compu_method")?, &coded, physical.as_deref(), out)?;
+            interval_constraint(&pc, phys, true)?
+        };
+        out.insert("physical_constraint".into(), pc);
     }
     Ok(())
 }
@@ -766,19 +783,9 @@ fn interval_limit(interval: &Value, which: &str, expected: &str, physical: bool)
     let limit_value = req(interval, &format!("{which}_limit"))?;
     let limit_type = req_str(interval, &format!("{which}_limit_type"))?;
     if physical && limit_value.is_null() {
-        return Ok(json!({ "type": "INFINITE", "value": J::Null }));
+        return Ok(infinite());
     }
-    let ty = strip_limit(limit_type);
-    if ty == "INFINITE" {
-        return Ok(json!({ "type": "INFINITE", "value": J::Null }));
-    }
-    let dt = req_str(limit_value, "data_type")?;
-    if dt != format!("e{expected}") {
-        return Err(perr(format!(
-            "constraint limit data type {dt} != e{expected}"
-        )));
-    }
-    Ok(json!({ "type": ty, "value": to_json(req(limit_value, "value")?) }))
+    limit_json(limit_type, limit_value, expected, "constraint limit")
 }
 
 fn parse_compu_method(
@@ -790,9 +797,8 @@ fn parse_compu_method(
     let category = req_str(compu_method, "compu_category")?;
     let physical = physical.ok_or_else(|| perr("COMPU-METHOD without physical type"))?;
 
-    // calculation_type — a check for `not in ['eIDENTICAL', 'eTEXTTABLE']`
-    // misses the actual enum token `eTEXTTAB` (no trailing `LE`), so the
-    // calculation type is in fact computed for TEXTTABLE too. Preserved here.
+    // Computed for every category except IDENTICAL, TEXTTABLE included
+    // (matches the reference output).
     let calc = if category == "eIDENTICAL" {
         J::Null
     } else if matches!(coded, "A_FLOAT32" | "A_FLOAT64")
@@ -882,6 +888,11 @@ fn parse_compu_method(
         }
         "eTEXTTAB" => {
             out.insert("compu_category".into(), "TEXTTABLE".into());
+            if physical != "A_UNICODE2STRING" {
+                return Err(perr(format!(
+                    "physical type {physical} not allowed for TEXTTABLE"
+                )));
+            }
             if scales.is_empty() {
                 return Err(perr("TEXTTABLE needs at least one COMPU-SCALE"));
             }
@@ -896,8 +907,8 @@ fn parse_compu_method(
                 }
                 let lower_mcd = req(lower, "mcd_value")?;
                 let upper_mcd = req(upper, "mcd_value")?;
-                if req_str(lower_mcd, "data_type")? != format!("e{coded}")
-                    || req_str(upper_mcd, "data_type")? != format!("e{coded}")
+                if !is_type(req_str(lower_mcd, "data_type")?, coded)
+                    || !is_type(req_str(upper_mcd, "data_type")?, coded)
                 {
                     return Err(perr("TEXTTABLE LIMIT data types do not match coded type"));
                 }
@@ -907,7 +918,7 @@ fn parse_compu_method(
                     return Err(perr("TEXTTABLE string UPPER-LIMIT != LOWER-LIMIT"));
                 }
                 let compu_const = req(sc, "compu_const")?;
-                if req_str(compu_const, "data_type")? != format!("e{physical}") {
+                if !is_type(req_str(compu_const, "data_type")?, physical) {
                     return Err(perr("COMPU-CONST data type does not match physical type"));
                 }
                 let mut m = JMap::new();
@@ -920,7 +931,7 @@ fn parse_compu_method(
             out.insert("compu_scales".into(), J::Array(list));
             let dv = match default_value {
                 Some(v) if !v.is_null() => {
-                    if req_str(v, "data_type")? != format!("e{physical}") {
+                    if !is_type(req_str(v, "data_type")?, physical) {
                         return Err(perr("COMPU-DEFAULT-VALUE data type mismatch"));
                     }
                     to_json(req(v, "value")?)
@@ -928,11 +939,6 @@ fn parse_compu_method(
                 _ => J::Null,
             };
             out.insert("compu_default_value".into(), dv);
-            if !matches!(physical, "A_UNICODE2STRING") {
-                return Err(perr(format!(
-                    "physical type {physical} not allowed for TEXTTABLE"
-                )));
-            }
         }
         "eTAB_INTP" => {
             out.insert("compu_category".into(), "TAB-INTP".into());
@@ -943,7 +949,7 @@ fn parse_compu_method(
             for sc in scales {
                 let lower = req(sc, "lower_limit_as_coded_value")?;
                 let lower_mcd = req(lower, "mcd_value")?;
-                if req_str(lower_mcd, "data_type")? != format!("e{coded}") {
+                if !is_type(req_str(lower_mcd, "data_type")?, coded) {
                     return Err(perr("TAB-INTP LOWER-LIMIT data type mismatch"));
                 }
                 if req_str(lower, "limit_type")? != "eLIMIT_CLOSED" {
@@ -1008,7 +1014,7 @@ fn scale_default_value(default_value: Option<&Value>) -> Result<J> {
 
 fn parse_multiplexer(
     project: &Project,
-    layers: &[Value],
+    layers: &[&Value],
     dop: &Value,
     out: &mut JMap,
 ) -> Result<()> {
@@ -1160,7 +1166,12 @@ fn parse_dtc(project: &Project, dop: &Value, out: &mut JMap) -> Result<()> {
     Ok(())
 }
 
-fn parse_table_key(project: &Project, layers: &[Value], dop: &Value, out: &mut JMap) -> Result<()> {
+fn parse_table_key(
+    project: &Project,
+    layers: &[&Value],
+    dop: &Value,
+    out: &mut JMap,
+) -> Result<()> {
     out.insert("type".into(), "TABLE-KEY".into());
     out.insert("name".into(), to_json(req(dop, "short_name")?));
     out.insert("byte_position".into(), to_json(req(dop, "byte_position")?));
@@ -1217,7 +1228,8 @@ fn parse_table_key(project: &Project, layers: &[Value], dop: &Value, out: &mut J
     for scale in parsed
         .get("compu_scales")
         .and_then(J::as_array)
-        .unwrap_or(&Vec::new())
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
     {
         let lower = scale.get("lower_limit");
         let upper = scale.get("upper_limit");
@@ -1242,7 +1254,7 @@ fn parse_table_key(project: &Project, layers: &[Value], dop: &Value, out: &mut J
 
 fn parse_table_struct(
     project: &Project,
-    layers: &[Value],
+    layers: &[&Value],
     dop: &Value,
     out: &mut JMap,
 ) -> Result<()> {

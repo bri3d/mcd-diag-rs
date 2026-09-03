@@ -1,16 +1,13 @@
-//! Phase 1 validation — open every pool in every platform of the `Input` tree
-//! and decompress every object. Heavy (~900 MB of input), so `#[ignore]`d:
+//! Open every pool in every platform of the `Input` tree and decompress every
+//! object. Heavy (~900 MB of input), so `#[ignore]`d:
 //!
 //! ```text
 //! cargo test -p mcd-pbl --release --test scan -- --ignored --nocapture
 //! ```
 //!
-//! The real container-layer invariant is that every object decompresses to
-//! exactly its locator's `decompressed_size` (enforced inside `Pool::object_at`,
-//! so any `Err` here is a failure). As a structural sanity check we also
-//! confirm the *only* objects that do not end with the `#>\0` object sentinel
-//! are `MCD_DB_TABLE_PARAMETER` (type `0x00AC`), which carries a trailing
-//! "named stream" framing ending in `#<\0` instead.
+//! `Pool::object_at` enforces the decompressed size, so any `Err` is a
+//! failure. Also checks the object sentinel (`#>\0`, or `#<\0` for
+//! `MCD_DB_TABLE_PARAMETER` `0x00AC`) — see `mcd_objects::load_object`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -1,9 +1,10 @@
 //! `DbStream` — a forward-consuming, little-endian reader over one
 //! decompressed `.db` object.
 
-use mcd_strings::{cp1252, StringStorage};
+use mcd_strings::{cp1252, utf16le, StringStorage};
 
 use crate::error::{ObjError, Result};
+use crate::value::Value;
 
 pub struct DbStream<'s> {
     data: &'s [u8],
@@ -23,6 +24,16 @@ impl<'s> DbStream<'s> {
     /// Bytes not yet consumed.
     pub fn remaining(&self) -> usize {
         self.data.len() - self.pos
+    }
+
+    /// A `width`-byte count, then that many items read by `item`.
+    pub fn list<T: Into<Value>>(
+        &mut self,
+        width: usize,
+        mut item: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<Vec<Value>> {
+        let count = self.numeric(width, false)?;
+        (0..count).map(|_| item(self).map(Into::into)).collect()
     }
 
     /// Read `n` raw bytes, advancing the cursor.
@@ -95,36 +106,31 @@ impl<'s> DbStream<'s> {
         Ok(self.strings.unicode(hash).map(str::to_string))
     }
 
-    /// `loadNativeAsciiString` — an inline length-prefixed cp1252 string.
-    pub fn native_ascii_string(&mut self) -> Result<Option<String>> {
-        let v = self.u32()?;
-        if v & 0x8000_0000 != 0 {
-            let len = (v & 0x7FFF_FFFF) as usize;
-            Ok(Some(cp1252::decode(self.read(len)?)))
-        } else if v != 0 {
-            Err(ObjError::NativeStringHash)
-        } else {
-            Ok(None)
+    /// Length word of a native string: high bit set → the low 31 bits count
+    /// units and the text follows inline; zero → absent; anything else is a
+    /// pool hash, which is unsupported.
+    fn native_len(&mut self) -> Result<Option<usize>> {
+        match self.u32()? {
+            0 => Ok(None),
+            v if v & 0x8000_0000 != 0 => Ok(Some((v & 0x7FFF_FFFF) as usize)),
+            _ => Err(ObjError::NativeStringHash),
         }
     }
 
-    /// `loadNativeUnicodeString` — an inline length-prefixed UTF-16LE string.
+    /// `loadNativeAsciiString` — an inline cp1252 string.
+    pub fn native_ascii_string(&mut self) -> Result<Option<String>> {
+        match self.native_len()? {
+            Some(len) => Ok(Some(cp1252::decode(self.read(len)?))),
+            None => Ok(None),
+        }
+    }
+
+    /// `loadNativeUnicodeString` — an inline UTF-16LE string, counted in
+    /// code units.
     pub fn native_unicode_string(&mut self) -> Result<Option<String>> {
-        let v = self.u32()?;
-        if v & 0x8000_0000 != 0 {
-            let units = (v & 0x7FFF_FFFF) as usize;
-            let bytes = self.read(units * 2)?;
-            let u16s: Vec<u16> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                .collect();
-            Ok(Some(String::from_utf16_lossy(&u16s)))
-        } else if v != 0 {
-            Err(ObjError::NativeStringHash)
-        } else {
-            Ok(None)
+        match self.native_len()? {
+            Some(units) => Ok(Some(utf16le::decode(self.read(units * 2)?))),
+            None => Ok(None),
         }
     }
 }

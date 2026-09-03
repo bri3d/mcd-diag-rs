@@ -10,8 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use iced::widget::{
-    button, checkbox, column, container, progress_bar, row, rule, scrollable, text, text_input,
-    Column,
+    button, checkbox, column, container, progress_bar, row, rule, text, text_input, Column,
 };
 use iced::{Alignment, Element, Length, Padding, Task};
 use tokio::sync::mpsc;
@@ -25,20 +24,15 @@ use mcd_flash::{
 use crate::fingerprint::{flash_fingerprint, flash_fingerprint_summary};
 use crate::message::Message;
 use crate::state::{FlashCandidate, FlashGate, FlashRunState, InterfaceKind, State, Status};
+use crate::widgets::fill_scroll;
 use mcd_db::encode::hex_bytes;
 
 // ─── Loading ────────────────────────────────────────────────────────────────
 
-/// Parse every ODX-F flash container in the picked file into a plan.
-///
-/// An `.frf` is decrypted and its inner ZIP walked; anything else is read as
-/// a bare ODX document. A container that parses but is not a flash category,
-/// or whose plan cannot be built, is reported rather than silently dropped —
-/// an FRF that carries SGO instead of ODX is the common case, and saying so
-/// beats an empty list.
-///
-/// Blocking: FRF decryption and megabyte-scale hex parsing. Call it from
-/// `spawn_blocking`.
+/// Every ODX-F container in the file as a plan. An `.frf` is decrypted and
+/// its ODX entries parsed; anything else is a bare ODX. Containers that fail
+/// to parse are reported, not dropped (an SGO-only FRF is the common case).
+/// Blocking — call from `spawn_blocking`.
 pub fn load_containers(path: &Path) -> Result<Vec<FlashCandidate>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let is_frf = path
@@ -156,7 +150,7 @@ pub fn validate(state: &State, candidate: &FlashCandidate) -> Validation {
         }
     }
 
-    let mut options = state.flash_options.to_exec();
+    let mut options = state.flash.options.to_exec();
     // `start_flash` fills these in for real; only their presence matters here,
     // so the missing-service check knows the step is wanted.
     options.fingerprint = flash_fingerprint(&state.workshop_code).unwrap_or_default();
@@ -164,10 +158,10 @@ pub fn validate(state: &State, candidate: &FlashCandidate) -> Validation {
         v.warnings
             .push("no workshop code — only the programming date is written".into());
     }
-    if state.flash_options.parsed_security_level().is_none() {
+    if state.flash.options.parsed_security_level().is_none() {
         v.errors.push(format!(
             "SecurityAccess level {:?} is not a hex byte",
-            state.flash_options.security_level
+            state.flash.options.security_level
         ));
     }
 
@@ -195,7 +189,7 @@ pub fn validate(state: &State, candidate: &FlashCandidate) -> Validation {
         );
     }
 
-    if !state.flash_options.exec.check_idents && !plan.expected_idents.is_empty() {
+    if !state.flash.options.exec.check_idents && !plan.expected_idents.is_empty() {
         v.warnings.push(
             "ident checking is off — the container's EXPECTED-IDENTs will not be read \
              back off the ECU before programming"
@@ -252,13 +246,13 @@ pub fn view(state: &State) -> Element<'_, Message> {
     let mut col = Column::new().spacing(8);
 
     col = col.push(file_row(state));
-    if state.flash_loading {
+    if state.flash.loading {
         col = col.push(text("Decrypting and parsing…").size(13));
     }
-    if let Some(e) = state.flash_load_error.as_deref() {
+    if let Some(e) = state.flash.load_error.as_deref() {
         col = col.push(danger(text(e.to_string()).size(13)));
     }
-    if state.flash_candidates.len() > 1 {
+    if state.flash.candidates.len() > 1 {
         col = col.push(candidate_list(state));
     }
     if let Some(candidate) = state.selected_flash_candidate() {
@@ -271,24 +265,21 @@ pub fn view(state: &State) -> Element<'_, Message> {
         col = col.push(rule::horizontal(1));
         col = col.push(options_section(state));
         col = col.push(rule::horizontal(1));
-        col = col.push(validation_section(state, candidate));
-        col = col.push(action_row(state, candidate));
-    } else if !state.flash_candidates.is_empty() {
+        let validation = validate(state, candidate);
+        col = col.push(validation_section(&validation));
+        col = col.push(action_row(state, candidate, &validation));
+    } else if !state.flash.candidates.is_empty() {
         col = col.push(text("(pick a container above)").size(13));
     }
     col = col.push(run_section(state));
-
-    scrollable(col)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    fill_scroll(col)
 }
 
 fn file_row(state: &State) -> Element<'_, Message> {
-    let busy = state.flash_loading || state.flash_run.is_running();
+    let busy = state.flash.loading || state.flash.run.is_running();
     row![
         text("Flashware:").width(Length::Fixed(110.0)),
-        text_input("path to a .frf or .odx", &state.flash_file).width(Length::Fixed(460.0)),
+        text_input("path to a .frf or .odx", &state.flash.file).width(Length::Fixed(460.0)),
         button(text("Pick FRF / ODX…").size(13))
             .on_press_maybe((!busy).then_some(Message::BrowseFlashFile)),
     ]
@@ -301,7 +292,7 @@ fn file_row(state: &State) -> Element<'_, Message> {
 fn candidate_list(state: &State) -> Element<'_, Message> {
     let mut col = Column::new().spacing(2);
     col = col.push(text("Containers in this file:").size(13));
-    for (idx, c) in state.flash_candidates.iter().enumerate() {
+    for (idx, c) in state.flash.candidates.iter().enumerate() {
         let label = format!(
             "{}  —  {} / {}  ({} block(s), {})",
             c.source,
@@ -313,7 +304,7 @@ fn candidate_list(state: &State) -> Element<'_, Message> {
         let btn = button(text(label).size(13).wrapping(text::Wrapping::WordOrGlyph))
             .width(Length::Fill)
             .on_press(Message::FlashCandidateChosen(idx));
-        col = if state.selected_flash == Some(idx) {
+        col = if state.flash.selected == Some(idx) {
             col.push(container(btn).style(container::rounded_box))
         } else {
             col.push(btn)
@@ -330,14 +321,14 @@ fn plan_summary(candidate: &FlashCandidate) -> Element<'_, Message> {
     } else {
         plan.layer_refs.join(", ")
     };
-    let rows = [
-        ("Source".to_string(), candidate.source.clone()),
-        ("Container".to_string(), plan.container.clone()),
-        ("Session".to_string(), plan.session.clone()),
-        ("Target".to_string(), target),
-        ("VW80126".to_string(), plan.vw80126_version.to_string()),
+    let rows: [(&str, String); 8] = [
+        ("Source", candidate.source.clone()),
+        ("Container", plan.container.clone()),
+        ("Session", plan.session.clone()),
+        ("Target", target),
+        ("VW80126", plan.vw80126_version.to_string()),
         (
-            "ALFIDs".to_string(),
+            "ALFIDs",
             format!(
                 "erase {:02X}, download {:02X}, check {:02X}",
                 alfids.erase.to_byte(),
@@ -346,14 +337,14 @@ fn plan_summary(candidate: &FlashCandidate) -> Element<'_, Message> {
             ),
         ),
         (
-            "SA2 script".to_string(),
+            "SA2 script",
             match plan.sa2.as_deref() {
                 Some(s) => format!("{} bytes", s.len()),
                 None => "(none)".into(),
             },
         ),
         (
-            "Payload".to_string(),
+            "Payload",
             format!(
                 "{} across {} block(s)",
                 human_bytes(plan.total_payload_bytes()),
@@ -388,7 +379,7 @@ fn steps_table(plan: &FlashPlan) -> Element<'_, Message> {
             })
             .width(Length::Fixed(220.0)),
             table::column(text("Operation").size(12), |s: &FlashStep| {
-                text(kind_label(s.kind)).size(12)
+                text(step_kind_label(s.kind)).size(12)
             })
             .width(Length::Fixed(130.0)),
             table::column(text("Address").size(12), |s: &FlashStep| {
@@ -452,7 +443,7 @@ fn idents_section<'a>(state: &'a State, plan: &'a FlashPlan) -> Element<'a, Mess
 }
 
 fn options_section(state: &State) -> Element<'_, Message> {
-    let o = &state.flash_options;
+    let o = &state.flash.options;
     let mut col = column![text("Options").size(14)].spacing(4);
     for gate in FlashGate::ALL {
         col = col.push(
@@ -479,8 +470,7 @@ fn options_section(state: &State) -> Element<'_, Message> {
     .into()
 }
 
-fn validation_section<'a>(state: &'a State, candidate: &'a FlashCandidate) -> Element<'a, Message> {
-    let v = validate(state, candidate);
+fn validation_section<'a>(v: &Validation) -> Element<'a, Message> {
     let mut col = Column::new().spacing(3);
     for e in &v.errors {
         col = col.push(danger(
@@ -502,15 +492,19 @@ fn validation_section<'a>(state: &'a State, candidate: &'a FlashCandidate) -> El
     col.into()
 }
 
-fn action_row<'a>(state: &'a State, candidate: &'a FlashCandidate) -> Element<'a, Message> {
-    if state.flash_run.is_running() {
+fn action_row<'a>(
+    state: &'a State,
+    candidate: &'a FlashCandidate,
+    validation: &Validation,
+) -> Element<'a, Message> {
+    if state.flash.run.is_running() {
         return text("Flashing — do not disturb the connection or turn the ignition off.")
             .size(13)
             .into();
     }
 
-    let ready = validate(state, candidate).is_ok() && !state.status.is_busy();
-    if !state.flash_confirm {
+    let ready = validation.is_ok() && !state.status.is_busy();
+    if !state.flash.confirm {
         return button(text("Flash…").size(13))
             .on_press_maybe(ready.then_some(Message::StageFlash))
             .into();
@@ -537,7 +531,7 @@ fn action_row<'a>(state: &'a State, candidate: &'a FlashCandidate) -> Element<'a
 }
 
 fn run_section(state: &State) -> Element<'_, Message> {
-    match &state.flash_run {
+    match &state.flash.run {
         FlashRunState::Idle => text("").into(),
         run => {
             let mut col = Column::new().spacing(4);
@@ -558,7 +552,7 @@ fn danger<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> 
         .into()
 }
 
-fn kind_label(kind: StepKind) -> &'static str {
+fn step_kind_label(kind: StepKind) -> &'static str {
     match kind {
         StepKind::Driver => "flash driver",
         StepKind::Erase => "erase",
@@ -605,25 +599,21 @@ fn progress_phase(p: &Progress) -> String {
 // ─── Ops ────────────────────────────────────────────────────────────────────
 
 pub fn browse() -> Task<Message> {
-    Task::future(async {
-        let handle = rfd::AsyncFileDialog::new()
-            .set_title("Pick an FRF or ODX flash container")
-            .add_filter("Flashware", &["frf", "odx"])
-            .add_filter("All files", &["*"])
-            .pick_file()
-            .await;
-        Message::FlashFilePicked(handle.map(|h| h.path().to_path_buf()))
-    })
+    crate::update::pick_file(
+        "Pick an FRF or ODX flash container",
+        &[("Flashware", &["frf", "odx"])],
+        Message::FlashFilePicked,
+    )
 }
 
 /// A file was picked — decrypt and parse it off the UI thread.
 pub fn file_picked(state: &mut State, path: PathBuf) -> Task<Message> {
-    state.flash_file = path.display().to_string();
-    state.flash_candidates.clear();
-    state.selected_flash = None;
-    state.flash_load_error = None;
-    state.flash_confirm = false;
-    state.flash_loading = true;
+    state.flash.file = path.display().to_string();
+    state.flash.candidates.clear();
+    state.flash.selected = None;
+    state.flash.load_error = None;
+    state.flash.confirm = false;
+    state.flash.loading = true;
     state.log(format!("Reading flashware {}…", path.display()));
     Task::future(async move {
         let result = tokio::task::spawn_blocking(move || load_containers(&path))
@@ -638,7 +628,7 @@ pub fn handle_loaded(
     state: &mut State,
     result: Result<Vec<FlashCandidate>, String>,
 ) -> Task<Message> {
-    state.flash_loading = false;
+    state.flash.loading = false;
     match result {
         Ok(candidates) => {
             // Prefer the container built for the module that is open; an FRF
@@ -648,16 +638,16 @@ pub fn handle_loaded(
                     .iter()
                     .position(|c| c.plan.base_variant() == Some(bv))
             });
-            state.selected_flash = preferred.or(Some(0));
+            state.flash.selected = preferred.or(Some(0));
             state.log(format!(
                 "Flashware: {} container(s); selected {}",
                 candidates.len(),
-                candidates[state.selected_flash.unwrap_or(0)].plan.container,
+                candidates[state.flash.selected.unwrap_or(0)].plan.container,
             ));
-            state.flash_candidates = candidates;
+            state.flash.candidates = candidates;
         }
         Err(e) => {
-            state.flash_load_error = Some(e.clone());
+            state.flash.load_error = Some(e.clone());
             state.log(format!("Flashware load failed: {e}"));
         }
     }
@@ -665,35 +655,31 @@ pub fn handle_loaded(
 }
 
 /// "Confirm flash" — hand the plan to the transport actor and stream progress.
-///
-/// The whole plan runs inside one `Command::Flash`: the programming session
-/// and SecurityAccess do not survive another command re-entering a session.
 pub fn start_flash(state: &mut State) -> Task<Message> {
-    state.flash_confirm = false;
+    state.flash.confirm = false;
 
-    let Some(index) = state.selected_flash else {
+    let Some(index) = state.flash.selected else {
         return Task::none();
     };
     // Re-validate rather than trusting the button: an option toggled after
     // staging could have invalidated it.
-    let staged = state.flash_candidates.get(index).map(|candidate| {
-        (
-            candidate.plan.clone(),
-            candidate.plan.container.clone(),
-            validate(state, candidate),
-        )
-    });
-    let Some((plan, container, validation)) = staged else {
+    let staged = state
+        .flash
+        .candidates
+        .get(index)
+        .map(|candidate| (candidate.plan.clone(), validate(state, candidate)));
+    let Some((plan, validation)) = staged else {
         return Task::none();
     };
     if !validation.is_ok() {
         state.log(format!("Flash blocked: {}", validation.errors.join("; ")));
         return Task::none();
     }
-    let (Some(handle), Some(services)) =
-        (state.session_handle.clone(), state.session.services.clone())
-    else {
-        state.log("Flash blocked: not connected");
+    let Some(handle) = state.handle_or_log("Flash blocked") else {
+        return Task::none();
+    };
+    let Some(services) = state.session.services.clone() else {
+        state.log("Flash blocked: no service catalog");
         return Task::none();
     };
 
@@ -706,10 +692,10 @@ pub fn start_flash(state: &mut State) -> Task<Message> {
             return Task::none();
         }
     };
-    let mut options = state.flash_options.to_exec();
+    let mut options = state.flash.options.to_exec();
     options.fingerprint = fingerprint;
     state.status = Status::FLASHING;
-    state.flash_run = FlashRunState::Running {
+    state.flash.run = FlashRunState::Running {
         phase: "Starting…".into(),
         sent: 0,
         total: 0,
@@ -719,7 +705,8 @@ pub fn start_flash(state: &mut State) -> Task<Message> {
         flash_fingerprint_summary(&options.fingerprint)
     ));
     state.log(format!(
-        "Flashing {container} — {} block(s), {}, security level 0x{:02X}",
+        "Flashing {} — {} block(s), {}, security level 0x{:02X}",
+        plan.container,
         plan.steps.len(),
         human_bytes(plan.total_payload_bytes()),
         options.security_level,
@@ -743,7 +730,7 @@ pub fn handle_progress(state: &mut State, progress: Progress) -> Task<Message> {
     // The progress stream and the outcome future are separate iced tasks, so
     // a report queued behind the reply can still arrive after it. Once the
     // run is terminal, nothing may put it back into `Running`.
-    if !state.flash_run.is_running() {
+    if !state.flash.run.is_running() {
         return Task::none();
     }
     let phase = progress_phase(&progress);
@@ -756,19 +743,19 @@ pub fn handle_progress(state: &mut State, progress: Progress) -> Task<Message> {
             (0, 0)
         }
     };
-    state.flash_run = FlashRunState::Running { phase, sent, total };
+    state.flash.run = FlashRunState::Running { phase, sent, total };
     Task::none()
 }
 
 pub fn handle_done(state: &mut State, result: Result<(), String>) -> Task<Message> {
     match result {
         Ok(()) => {
-            state.flash_run = FlashRunState::Complete;
+            state.flash.run = FlashRunState::Complete;
             state.status = Status::Connected;
             state.log("Flash complete — the module is programmed");
         }
         Err(e) => {
-            state.flash_run = FlashRunState::Error(e.clone());
+            state.flash.run = FlashRunState::Error(e.clone());
             state.status = Status::Error(e.clone());
             state.log(format!("Flash failed: {e}"));
         }
@@ -892,7 +879,7 @@ mod tests {
         });
         let Some(services) = services else {
             println!(
-                "SKIPPED: this data set has no programmable {target} — re-run                  `just package-data`"
+                "SKIPPED: this data set has no programmable {target} — re-run `just package-data`"
             );
             return;
         };

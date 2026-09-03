@@ -6,9 +6,10 @@ use mcd_flash::{
     flash, ExecOptions, FlashContainer, FlashPlan, Progress, ServiceCatalog, UdsChannel,
     READINESS_CODE_NOT_RESET,
 };
-use mcd_schema::ServicesFile;
 
-const LEGACY: &str = include_str!("fixtures/legacy.odx");
+#[macro_use]
+mod common;
+use common::LEGACY;
 
 /// The keepalive, with the suppress-positive-response bit cleared.
 const TESTER_PRESENT: &str = "3E00";
@@ -96,11 +97,8 @@ impl UdsChannel for Recorder {
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
     // The executor never yields to a reactor: the recorder's futures are all
     // immediately ready, so polling once is enough.
-    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-    const VTABLE: RawWakerVTable =
-        RawWakerVTable::new(|_| RawWaker::new(&(), &VTABLE), |_| {}, |_| {}, |_| {});
-    let waker = unsafe { Waker::from_raw(RawWaker::new(&(), &VTABLE)) };
-    let mut cx = Context::from_waker(&waker);
+    use std::task::{Context, Poll, Waker};
+    let mut cx = Context::from_waker(Waker::noop());
     let mut future = Box::pin(future);
     match future.as_mut().poll(&mut cx) {
         Poll::Ready(v) => v,
@@ -110,12 +108,7 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 
 #[test]
 fn drives_the_whole_sequence() {
-    let Some(path) = std::env::var_os("MCD_FLASH_SERVICES") else {
-        println!("SKIPPED: set MCD_FLASH_SERVICES to a SVC_*.json catalog");
-        return;
-    };
-    let services: ServicesFile =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let services = services_or_skip!();
     let plan = FlashPlan::build(&FlashContainer::parse(LEGACY).unwrap(), None).unwrap();
 
     let mut channel = Recorder::default();
@@ -214,12 +207,7 @@ fn drives_the_whole_sequence() {
 /// the module it is programming.
 #[test]
 fn the_emissions_clear_falls_back_to_the_physical_channel() {
-    let Some(path) = std::env::var_os("MCD_FLASH_SERVICES") else {
-        println!("SKIPPED: set MCD_FLASH_SERVICES to a SVC_*.json catalog");
-        return;
-    };
-    let services: ServicesFile =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let services = services_or_skip!();
     let readiness = ServiceCatalog::new(&services)
         .precondition_code(READINESS_CODE_NOT_RESET)
         .expect("the catalog names the readiness-code precondition") as u8;
@@ -257,12 +245,7 @@ fn the_emissions_clear_falls_back_to_the_physical_channel() {
 
 #[test]
 fn a_part_number_the_container_does_not_list_is_refused() {
-    let Some(path) = std::env::var_os("MCD_FLASH_SERVICES") else {
-        println!("SKIPPED: set MCD_FLASH_SERVICES to a SVC_*.json catalog");
-        return;
-    };
-    let services: ServicesFile =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let services = services_or_skip!();
     let plan = FlashPlan::build(&FlashContainer::parse(LEGACY).unwrap(), None).unwrap();
 
     let mut channel = Recorder {
@@ -287,12 +270,7 @@ fn a_part_number_the_container_does_not_list_is_refused() {
 
 #[test]
 fn the_ident_check_can_be_turned_off() {
-    let Some(path) = std::env::var_os("MCD_FLASH_SERVICES") else {
-        println!("SKIPPED: set MCD_FLASH_SERVICES to a SVC_*.json catalog");
-        return;
-    };
-    let services: ServicesFile =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let services = services_or_skip!();
     let plan = FlashPlan::build(&FlashContainer::parse(LEGACY).unwrap(), None).unwrap();
 
     let mut channel = Recorder {

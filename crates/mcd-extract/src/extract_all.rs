@@ -2,7 +2,6 @@
 //! `mcd-extract` CLI (`crates/mcd-cli`) and the packager GUI.
 
 use std::collections::BTreeMap;
-use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,8 +10,10 @@ use std::time::Instant;
 use rayon::prelude::*;
 use serde_json::{json, Map, Value as J};
 
+use mcd_objects::Value;
 use mcd_schema::{LogicalLink, Protocol, RoutingTable};
 
+use crate::error::{ExtractError, Result};
 use crate::{
     apply_translated_names, extract_basic_settings, extract_doip_tester, extract_dtcs,
     extract_freezeframes, extract_logical_links, extract_output_tests, extract_patterns,
@@ -21,20 +22,30 @@ use crate::{
     CODING, MWB,
 };
 
-/// One platform ready to extract: its name, its project directory, and the
-/// diagnosable base variants found in it (pool id + protocol).
-type PlatformJob = (String, PathBuf, Vec<(String, Protocol)>);
+/// One platform ready to extract.
+struct Platform {
+    name: String,
+    dir: PathBuf,
+    /// Diagnosable base variants: pool id + protocol.
+    bvs: Vec<(String, Protocol)>,
+}
 
-/// Section directories in the order they appear in the run report / `index.json`.
-const OPT_SECTIONS: &[&str] = &[
-    "PIDs",
-    "Adapts",
-    "Coding",
-    "FreezeFrame",
-    "Patterns",
-    "BasicSettings",
-    "OutputTests",
-    "Services",
+/// A per-variant section builder yielding at most one file.
+type SectionFn = fn(&Project, &[&Value], &VariantJob) -> Result<Option<SectionFile>>;
+
+/// The single-file sections, in the order they appear in the run report.
+/// DTCs (several files per variant) and Routing (per platform) are separate.
+const SECTIONS: [(&str, SectionFn); 8] = [
+    ("PIDs", |p, l, j| extract_table_section(p, l, j, MWB)),
+    ("Adapts", |p, l, j| {
+        extract_table_section(p, l, j, ADAPTATIONS)
+    }),
+    ("Coding", |p, l, j| extract_table_section(p, l, j, CODING)),
+    ("FreezeFrame", extract_freezeframes),
+    ("Patterns", |p, _, j| extract_patterns(p, j)),
+    ("BasicSettings", extract_basic_settings),
+    ("OutputTests", extract_output_tests),
+    ("Services", extract_services),
 ];
 
 /// Options for [`run_extract`].
@@ -44,7 +55,7 @@ pub struct ExtractOptions {
     pub input: PathBuf,
     /// Output directory for the generated JSON tree.
     pub out: PathBuf,
-    /// Optional `TRANSLATEDTEXT.csv` for DTC long names.
+    /// Optional `TRANSLATEDTEXT.csv`; resolves every `long_name_id` to its ODIS text.
     pub translations: Option<PathBuf>,
     /// Restrict to a single named platform (e.g. `VW37X`).
     pub platform: Option<String>,
@@ -85,13 +96,13 @@ pub type ProgressFn<'a> = &'a (dyn Fn(ExtractPhase, u64, u64) + Send + Sync);
 
 /// Run the full extract pipeline. Returns the run summary on success.
 ///
-/// All errors (including per-job ones) are reported via the returned
-/// `error_count` plus an `errors` log. Hard failures — bad input dir,
-/// translations file missing — propagate as `Err`.
+/// Per-job failures are reported via the returned `error_count` plus an
+/// `errors` log. Hard failures — bad input dir, translations file missing —
+/// propagate as `Err`.
 pub fn run_extract(
     opts: &ExtractOptions,
     progress: Option<ProgressFn<'_>>,
-) -> Result<(ExtractStats, Vec<String>), Box<dyn Error + Send + Sync>> {
+) -> Result<(ExtractStats, Vec<String>)> {
     let start = Instant::now();
     let report = |phase: ExtractPhase, done: u64, total: u64| {
         if let Some(cb) = progress {
@@ -101,155 +112,149 @@ pub fn run_extract(
 
     report(ExtractPhase::DiscoveringPlatforms, 0, 0);
     let discovered = discover_platforms(&opts.input, opts.platform.as_deref())?;
-    report(
-        ExtractPhase::DiscoveringPlatforms,
-        discovered.len() as u64,
-        discovered.len() as u64,
-    );
+    let n = discovered.len() as u64;
+    report(ExtractPhase::DiscoveringPlatforms, n, n);
 
-    // Enumerate the diagnosable (UDS + KWP2000-on-TP2.0) base variants per
-    // platform, and drop platforms that have none. KWP/K-Line/OBD-CAN-ISO-only
-    // legacy platforms with neither are skipped.
-    let platforms: Vec<PlatformJob> = discovered
+    // Platforms with no diagnosable (UDS or KWP2000-on-TP2.0) base variant —
+    // KWP/K-Line/OBD-CAN-ISO-only legacy ones — are skipped.
+    let platforms: Vec<Platform> = discovered
         .into_iter()
-        .map(|(name, dir)| bv_pool_ids(&dir).map(|ids| (name, dir, ids)))
-        .collect::<std::io::Result<Vec<_>>>()
-        .map_err(|e| format!("enumerate base variants: {e}"))?
+        .map(|(name, dir)| {
+            let bvs = bv_pool_ids(&dir)
+                .map_err(|e| ExtractError::input(format!("enumerate base variants: {e}")))?;
+            Ok(Platform { name, dir, bvs })
+        })
+        .collect::<Result<Vec<_>>>()?
         .into_iter()
-        .filter(|(name, _, ids)| {
-            if ids.is_empty() {
-                tracing::info!("skipping platform with no diagnosable base variants: {name}");
-                false
-            } else {
-                true
+        .filter(|p| {
+            if p.bvs.is_empty() {
+                tracing::info!(
+                    "skipping platform with no diagnosable base variants: {}",
+                    p.name
+                );
             }
+            !p.bvs.is_empty()
         })
         .collect();
     if platforms.is_empty() {
-        return Err("no platforms with diagnosable base variants under input".into());
+        return Err(ExtractError::input(
+            "no platforms with diagnosable base variants under input",
+        ));
     }
-    let plat_names: Vec<String> = platforms.iter().map(|(n, _, _)| n.clone()).collect();
+    let n = platforms.len() as u64;
 
     report(ExtractPhase::LoadingTranslations, 0, 0);
     let translations = match opts.translations.as_deref() {
-        Some(path) => Translations::load_csv(path)
-            .map_err(|e| format!("load translations {}: {e}", path.display()))?,
+        Some(path) => Translations::load_csv(path).map_err(|e| {
+            ExtractError::input(format!("load translations {}: {e}", path.display()))
+        })?,
         None => Translations::empty(),
     };
 
-    report(ExtractPhase::OpeningProjects, 0, plat_names.len() as u64);
+    report(ExtractPhase::OpeningProjects, 0, n);
     let projects: Vec<Project> = platforms
         .par_iter()
-        .map(|(_, dir, _)| Project::open(dir))
-        .collect::<crate::Result<_>>()
-        .map_err(|e| format!("open project pools: {e}"))?;
-    let protocols: Vec<Vec<mcd_objects::Value>> = projects
+        .map(|p| Project::open(&p.dir))
+        .collect::<Result<_>>()?;
+    let protocols: Vec<Vec<Value>> = projects
         .par_iter()
         .map(protocol_layer_data)
-        .collect::<crate::Result<_>>()
-        .map_err(|e| format!("load protocol layer data: {e}"))?;
-    report(
-        ExtractPhase::OpeningProjects,
-        plat_names.len() as u64,
-        plat_names.len() as u64,
-    );
+        .collect::<Result<_>>()?;
+    report(ExtractPhase::OpeningProjects, n, n);
 
     // Flat `(platform index, base-variant pool id, protocol)` list.
-    let bv_list: Vec<(usize, String, Protocol)> = platforms
+    let bv_list: Vec<(usize, &str, Protocol)> = platforms
         .iter()
         .enumerate()
-        .flat_map(|(i, (_, _, ids))| ids.iter().cloned().map(move |(id, proto)| (i, id, proto)))
+        .flat_map(|(i, p)| {
+            p.bvs
+                .iter()
+                .map(move |(id, proto)| (i, id.as_str(), *proto))
+        })
         .collect();
 
-    fs::create_dir_all(&opts.out)
-        .map_err(|e| format!("create output dir {}: {e}", opts.out.display()))?;
+    fs::create_dir_all(&opts.out).map_err(|e| ExtractError::Io {
+        path: opts.out.clone(),
+        source: e,
+    })?;
+
+    let mut errors: Vec<String> = Vec::new();
 
     // ── Routing — per BV, aggregated to one routing.json per platform.
-    let mut routing_errors: Vec<String> = Vec::new();
-    // Platform-wide, so read once rather than per base variant.
+    // The DoIP tester address is platform-wide, so read once.
     let doip_testers: Vec<Option<u16>> = projects.par_iter().map(extract_doip_tester).collect();
-    let routing: Vec<(usize, RoutingEntry)> = bv_list
+    let routing = bv_list
         .par_iter()
-        .filter_map(|(i, pool_id, proto)| {
-            match extract_routing(&projects[*i], pool_id, *proto, doip_testers[*i]) {
-                Ok(entry) => Some(Ok((*i, entry))),
-                Err(e) => Some(Err(format!("{}/{pool_id}: routing: {e}", plat_names[*i]))),
-            }
+        .map(|&(i, pool_id, proto)| {
+            extract_routing(&projects[i], pool_id, proto, doip_testers[i])
+                .map(|entry| (i, entry))
+                .map_err(|e| format!("{}/{pool_id}: routing: {e}", platforms[i].name))
+        })
+        .collect();
+    let routing = split_errors(routing, &mut errors);
+    // Logical links are per platform — the join key from a gateway
+    // installation-list node to a base variant.
+    let links = projects
+        .par_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            extract_logical_links(p, &translations)
+                .map_err(|e| format!("{}: logical links: {e}", platforms[i].name))
         })
         .collect::<Vec<_>>()
         .into_iter()
-        .filter_map(|r| r.map_err(|e| routing_errors.push(e)).ok())
-        .collect();
-    // Logical links are per platform, not per BV — the join key from a gateway
-    // installation-list node to a base variant (see the `Routing/` docs).
-    let links: Vec<BTreeMap<String, LogicalLink>> = projects
-        .par_iter()
-        .map(|p| extract_logical_links(p, &translations))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .enumerate()
-        .map(|(i, r)| {
+        .map(|r| {
             r.unwrap_or_else(|e| {
-                routing_errors.push(format!("{}: logical links: {e}", plat_names[i]));
+                errors.push(e);
                 BTreeMap::new()
             })
         })
         .collect();
-    write_routing(&opts.out, &plat_names, routing, links)
-        .map_err(|e| format!("write routing.json: {e}"))?;
+    write_routing(&opts.out, &platforms, routing, links)?;
 
-    // ── Plan — enumerate every variant job.
+    // ── Plan — every variant job of every UDS base variant. KWP/TP2.0 base
+    // variants are transport stubs (empty `diag_com_refs`): routing only.
     report(ExtractPhase::PlanningJobs, 0, bv_list.len() as u64);
-    let mut plan_errors: Vec<String> = Vec::new();
-    // Section jobs run for UDS base variants only — KWP/TP2.0 base variants are
-    // transport stubs (empty `diag_com_refs`), so they contribute routing only;
-    // the GUI sources their diagnostic catalog from the UDS sibling at runtime.
-    let jobs: Vec<(usize, VariantJob)> = bv_list
+    let planned = bv_list
         .par_iter()
         .filter(|(_, _, proto)| *proto == Protocol::Uds)
-        .map(
-            |(i, pool_id, _)| match plan_base_variant(&projects[*i], pool_id) {
-                Ok(vs) => Ok(vs.into_iter().map(|v| (*i, v)).collect::<Vec<_>>()),
-                Err(e) => Err(format!("{}/{pool_id}: plan: {e}", plat_names[*i])),
-            },
-        )
-        .collect::<Vec<_>>()
-        .into_iter()
-        .filter_map(|r| match r {
-            Ok(v) => Some(v),
-            Err(e) => {
-                plan_errors.push(e);
-                None
-            }
+        .map(|&(i, pool_id, _)| {
+            plan_base_variant(&projects[i], pool_id)
+                .map(|jobs| jobs.into_iter().map(|j| (i, j)).collect::<Vec<_>>())
+                .map_err(|e| format!("{}/{pool_id}: plan: {e}", platforms[i].name))
         })
+        .collect();
+    let jobs: Vec<(usize, VariantJob)> = split_errors(planned, &mut errors)
+        .into_iter()
         .flatten()
         .collect();
-    report(
-        ExtractPhase::PlanningJobs,
-        bv_list.len() as u64,
-        bv_list.len() as u64,
-    );
+    let n = bv_list.len() as u64;
+    report(ExtractPhase::PlanningJobs, n, n);
 
     // ── Extract — fully parallel, lock-free.
+    let ctxs: Vec<JobCtx<'_>> = platforms
+        .iter()
+        .enumerate()
+        .map(|(i, p)| JobCtx {
+            out: &opts.out,
+            plat_idx: i,
+            plat: &p.name,
+            project: &projects[i],
+            protocol: &protocols[i],
+            translations: &translations,
+            compact: opts.compact,
+        })
+        .collect();
     let total_jobs = jobs.len() as u64;
     report(ExtractPhase::Extracting, 0, total_jobs);
     let done = AtomicU64::new(0);
+    // Report about once per 1% (at least every 25 jobs).
+    let step = (total_jobs / 100).max(25);
     let mut results: Vec<JobResult> = jobs
         .par_iter()
         .map(|(plat_idx, job)| {
-            let r = extract_one_job(
-                &opts.out,
-                *plat_idx,
-                &plat_names[*plat_idx],
-                &projects[*plat_idx],
-                &protocols[*plat_idx],
-                job,
-                &translations,
-                opts.compact,
-            );
+            let r = extract_one_job(&ctxs[*plat_idx], job);
             let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-            // Cheap rate-limit: report ~once per 1% (min 25 jobs).
-            let step = (total_jobs / 100).max(25);
             if n.is_multiple_of(step) || n == total_jobs {
                 report(ExtractPhase::Extracting, n, total_jobs);
             }
@@ -259,62 +264,66 @@ pub fn run_extract(
 
     // ── index.json manifest.
     report(ExtractPhase::WritingIndex, 0, 1);
-    results.sort_by(|a, b| {
-        (a.plat_idx, &a.bv_name, !a.is_base, &a.variant_name).cmp(&(
-            b.plat_idx,
-            &b.bv_name,
-            !b.is_base,
-            &b.variant_name,
-        ))
-    });
+    results.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
     let index = build_index(&results);
-    let index_bytes = serde_json::to_vec_pretty(&index)?;
-    fs::write(opts.out.join("index.json"), index_bytes)
-        .map_err(|e| format!("write index.json: {e}"))?;
+    fs::write(
+        opts.out.join("index.json"),
+        serde_json::to_vec_pretty(&index)?,
+    )
+    .map_err(|e| ExtractError::Io {
+        path: opts.out.join("index.json"),
+        source: e,
+    })?;
     report(ExtractPhase::WritingIndex, 1, 1);
 
     // ── Tally.
     let mut per_section: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut job_errors: Vec<String> = Vec::new();
     for r in &results {
         for (dir, _) in &r.files {
             *per_section.entry(dir.as_str()).or_default() += 1;
         }
-        job_errors.extend(r.errors.iter().cloned());
+        errors.extend(r.errors.iter().cloned());
     }
-    let total_files: usize = per_section.values().sum();
-    let elapsed_secs = start.elapsed().as_secs_f64();
-
-    let mut all_errors: Vec<String> = Vec::new();
-    all_errors.extend(plan_errors);
-    all_errors.extend(routing_errors);
-    all_errors.extend(job_errors);
-
     let stats = ExtractStats {
-        platforms: plat_names.len(),
+        platforms: platforms.len(),
         base_variants: bv_list.len(),
         variant_jobs: results.len(),
-        section_files: total_files,
-        routing_files: plat_names.len(),
-        error_count: all_errors.len(),
-        elapsed_secs,
+        section_files: per_section.values().sum(),
+        routing_files: platforms.len(),
+        error_count: errors.len(),
+        elapsed_secs: start.elapsed().as_secs_f64(),
     };
-    // Section count report goes to tracing for CLI consumers.
     tracing::info!(?stats, "extract complete");
-    for &section in OPT_SECTIONS {
-        tracing::info!(
-            "  {section:<14} {}",
-            per_section.get(section).copied().unwrap_or(0)
-        );
+    let count = |section: &str| per_section.get(section).copied().unwrap_or(0);
+    for (section, _) in SECTIONS {
+        tracing::info!("  {section:<14} {}", count(section));
     }
-    tracing::info!(
-        "  {:<14} {}",
-        "DTCs",
-        per_section.get("DTCs").copied().unwrap_or(0)
-    );
-    tracing::info!("  {:<14} {}", "Routing", plat_names.len());
+    tracing::info!("  {:<14} {}", "DTCs", count("DTCs"));
+    tracing::info!("  {:<14} {}", "Routing", platforms.len());
 
-    Ok((stats, all_errors))
+    Ok((stats, errors))
+}
+
+/// The `Ok` items of a parallel run, its `Err` messages appended to `errors`.
+fn split_errors<T>(
+    results: Vec<std::result::Result<T, String>>,
+    errors: &mut Vec<String>,
+) -> Vec<T> {
+    results
+        .into_iter()
+        .filter_map(|r| r.map_err(|e| errors.push(e)).ok())
+        .collect()
+}
+
+/// Everything a variant job needs that is per platform or per run.
+struct JobCtx<'a> {
+    out: &'a Path,
+    plat_idx: usize,
+    plat: &'a str,
+    project: &'a Project,
+    protocol: &'a [Value],
+    translations: &'a Translations,
+    compact: bool,
 }
 
 /// One completed extraction job — the result of one ECU variant.
@@ -328,47 +337,39 @@ struct JobResult {
     errors: Vec<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn extract_one_job(
-    out: &Path,
-    plat_idx: usize,
-    plat: &str,
-    project: &Project,
-    protocol: &[mcd_objects::Value],
-    job: &VariantJob,
-    translations: &Translations,
-    compact: bool,
-) -> JobResult {
+impl JobResult {
+    /// Platform, base variant, base job first, then variants by name.
+    fn sort_key(&self) -> (usize, &str, bool, &str) {
+        (
+            self.plat_idx,
+            &self.bv_name,
+            !self.is_base,
+            &self.variant_name,
+        )
+    }
+}
+
+fn extract_one_job(ctx: &JobCtx<'_>, job: &VariantJob) -> JobResult {
+    let JobCtx {
+        out,
+        plat_idx,
+        plat,
+        project,
+        protocol,
+        translations,
+        compact,
+    } = *ctx;
     let mut errors: Vec<String> = Vec::new();
     let mut produced: Vec<(&'static str, SectionFile)> = Vec::new();
+    let layers = job.layers(protocol);
 
-    let opt_runs: [(&'static str, crate::Result<Option<SectionFile>>); 8] = [
-        ("PIDs", extract_table_section(project, protocol, job, MWB)),
-        (
-            "Adapts",
-            extract_table_section(project, protocol, job, ADAPTATIONS),
-        ),
-        (
-            "Coding",
-            extract_table_section(project, protocol, job, CODING),
-        ),
-        ("FreezeFrame", extract_freezeframes(project, protocol, job)),
-        ("Patterns", extract_patterns(project, job)),
-        (
-            "BasicSettings",
-            extract_basic_settings(project, protocol, job),
-        ),
-        ("OutputTests", extract_output_tests(project, protocol, job)),
-        ("Services", extract_services(project, protocol, job)),
-    ];
-    for (dir, result) in opt_runs {
-        match result {
+    for (dir, build) in SECTIONS {
+        match build(project, &layers, job) {
             Ok(Some(file)) => produced.push((dir, file)),
             Ok(None) => {}
             Err(e) => errors.push(format!("{plat}/{}/{dir}: {e}", job.variant_name)),
         }
     }
-
     match extract_dtcs(project, job, translations) {
         Ok(files) => produced.extend(files.into_iter().map(|f| ("DTCs", f))),
         Err(e) => errors.push(format!("{plat}/{}/DTCs: {e}", job.variant_name)),
@@ -390,24 +391,9 @@ fn extract_one_job(
             errors.push(format!("{rel}: {e}"));
             continue;
         }
-        let abs = out.join(&rel);
-        if let Some(parent) = abs.parent() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                errors.push(format!("{rel}: create dir: {e}"));
-                continue;
-            }
-        }
-        let bytes = if compact {
-            serde_json::to_vec(&file.content)
-        } else {
-            serde_json::to_vec_pretty(&file.content)
-        };
-        match bytes {
-            Ok(bytes) => match fs::write(&abs, bytes) {
-                Ok(()) => files.push((dir.to_string(), rel)),
-                Err(e) => errors.push(format!("{rel}: write: {e}")),
-            },
-            Err(e) => errors.push(format!("{rel}: serialize: {e}")),
+        match write_json(&out.join(&rel), &file.content, compact) {
+            Ok(()) => files.push((dir.to_string(), rel)),
+            Err(e) => errors.push(format!("{rel}: {e}")),
         }
     }
 
@@ -422,9 +408,23 @@ fn extract_one_job(
     }
 }
 
+/// Serialise one section file, creating its directory.
+fn write_json(abs: &Path, content: &J, compact: bool) -> std::result::Result<(), String> {
+    if let Some(parent) = abs.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create dir: {e}"))?;
+    }
+    let bytes = if compact {
+        serde_json::to_vec(content)
+    } else {
+        serde_json::to_vec_pretty(content)
+    }
+    .map_err(|e| format!("serialize: {e}"))?;
+    fs::write(abs, bytes).map_err(|e| format!("write: {e}"))
+}
+
 /// Deserialise a built section file into the `mcd-schema` type `mcd-db` will
 /// read it back as. Sections with no schema type (nothing today) pass.
-fn verify_schema(section: &str, stem: &str, value: &serde_json::Value) -> Result<(), String> {
+fn verify_schema(section: &str, stem: &str, value: &J) -> std::result::Result<(), String> {
     macro_rules! check {
         ($t:ty) => {
             <$t as serde::Deserialize>::deserialize(value)
@@ -437,73 +437,76 @@ fn verify_schema(section: &str, stem: &str, value: &serde_json::Value) -> Result
 
 fn write_routing(
     out: &Path,
-    plat_names: &[String],
+    platforms: &[Platform],
     routing: Vec<(usize, RoutingEntry)>,
-    mut links: Vec<BTreeMap<String, LogicalLink>>,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let mut by_plat: Vec<Vec<RoutingEntry>> = (0..plat_names.len()).map(|_| Vec::new()).collect();
+    links: Vec<BTreeMap<String, LogicalLink>>,
+) -> Result<()> {
+    let mut by_plat: Vec<Vec<RoutingEntry>> = platforms.iter().map(|_| Vec::new()).collect();
     for (idx, entry) in routing {
         by_plat[idx].push(entry);
     }
-    for (idx, plat) in plat_names.iter().enumerate() {
-        let entries = std::mem::take(&mut by_plat[idx]);
-        // `BTreeMap` keeps the BV order deterministic (sorted by name).
-        let addresses = entries
-            .into_iter()
-            .map(|e| (e.bv_name, e.addresses))
-            .collect();
-        let links = std::mem::take(&mut links[idx]);
+    for ((plat, entries), links) in platforms.iter().zip(by_plat).zip(links) {
         let table = RoutingTable {
-            platform: plat.clone(),
-            addresses,
+            platform: plat.name.clone(),
+            // `BTreeMap` keeps the BV order deterministic (sorted by name).
+            addresses: entries
+                .into_iter()
+                .map(|e| (e.bv_name, e.addresses))
+                .collect(),
             links,
         };
-        let dir = out.join("Routing").join(plat);
-        fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        fs::write(dir.join("routing.json"), serde_json::to_vec_pretty(&table)?)?;
+        let dir = out.join("Routing").join(&plat.name);
+        let io = |source| ExtractError::Io {
+            path: dir.clone(),
+            source,
+        };
+        fs::create_dir_all(&dir).map_err(io)?;
+        fs::write(dir.join("routing.json"), serde_json::to_vec_pretty(&table)?).map_err(io)?;
     }
     Ok(())
 }
 
+/// The `index.json` manifest: platforms → base variants → variants → files.
+/// `results` must be sorted by [`JobResult::sort_key`].
 fn build_index(results: &[JobResult]) -> J {
-    let mut platforms: Vec<J> = Vec::new();
-    let mut i = 0;
-    while i < results.len() {
-        let plat = &results[i].plat;
-        let plat_idx = results[i].plat_idx;
-        let mut base_variants: Vec<J> = Vec::new();
-        while i < results.len() && results[i].plat_idx == plat_idx {
-            let bv = results[i].bv_name.clone();
-            let mut variants: Vec<J> = Vec::new();
-            while i < results.len() && results[i].plat_idx == plat_idx && results[i].bv_name == bv {
-                let r = &results[i];
-                let mut sections = Map::new();
-                for (dir, rel) in &r.files {
-                    sections
-                        .entry(dir.clone())
-                        .or_insert_with(|| J::Array(Vec::new()))
-                        .as_array_mut()
-                        .unwrap()
-                        .push(J::String(rel.clone()));
-                }
-                variants.push(json!({
-                    "name": r.variant_name,
-                    "is_base": r.is_base,
-                    "files": sections,
-                }));
-                i += 1;
-            }
-            base_variants.push(json!({ "name": bv, "variants": variants }));
-        }
-        platforms.push(json!({
-            "name": plat,
-            "routing": format!("Routing/{plat}/routing.json"),
-            "base_variants": base_variants,
-        }));
-    }
+    let platforms: Vec<J> = results
+        .chunk_by(|a, b| a.plat_idx == b.plat_idx)
+        .map(|plat_results| {
+            let plat = &plat_results[0].plat;
+            let base_variants: Vec<J> = plat_results
+                .chunk_by(|a, b| a.bv_name == b.bv_name)
+                .map(|bv_results| {
+                    let variants: Vec<J> = bv_results.iter().map(variant_entry).collect();
+                    json!({ "name": bv_results[0].bv_name, "variants": variants })
+                })
+                .collect();
+            json!({
+                "name": plat,
+                "routing": format!("Routing/{plat}/routing.json"),
+                "base_variants": base_variants,
+            })
+        })
+        .collect();
     json!({
         "tool": format!("mcd-extract {}", env!("CARGO_PKG_VERSION")),
         "platforms": platforms,
+    })
+}
+
+fn variant_entry(r: &JobResult) -> J {
+    let mut sections = Map::new();
+    for (dir, rel) in &r.files {
+        sections
+            .entry(dir.clone())
+            .or_insert_with(|| J::Array(Vec::new()))
+            .as_array_mut()
+            .unwrap()
+            .push(J::String(rel.clone()));
+    }
+    json!({
+        "name": r.variant_name,
+        "is_base": r.is_base,
+        "files": sections,
     })
 }
 
@@ -515,27 +518,25 @@ fn is_platform_dir(dir: &Path) -> bool {
 }
 
 /// Resolve the platforms to extract from `input`.
-fn discover_platforms(
-    input: &Path,
-    filter: Option<&str>,
-) -> Result<Vec<(String, PathBuf)>, Box<dyn Error + Send + Sync>> {
+fn discover_platforms(input: &Path, filter: Option<&str>) -> Result<Vec<(String, PathBuf)>> {
     if !input.is_dir() {
-        return Err(format!("input is not a directory: {}", input.display()).into());
+        return Err(ExtractError::input(format!(
+            "input is not a directory: {}",
+            input.display()
+        )));
     }
     if is_platform_dir(input) {
         let name = dir_name(input);
-        if filter.is_some_and(|f| f != name) {
-            return Err(format!(
-                "--platform {} does not match the input platform {name}",
-                filter.unwrap()
-            )
-            .into());
+        if let Some(f) = filter.filter(|f| *f != name) {
+            return Err(ExtractError::input(format!(
+                "--platform {f} does not match the input platform {name}"
+            )));
         }
         return Ok(vec![(name, input.to_path_buf())]);
     }
 
     let mut platforms: Vec<(String, PathBuf)> = fs::read_dir(input)
-        .map_err(|e| format!("read input root {}: {e}", input.display()))?
+        .map_err(|e| ExtractError::input(format!("read input root {}: {e}", input.display())))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.is_dir() && is_platform_dir(p))
         .map(|p| (dir_name(&p), p))
@@ -543,14 +544,13 @@ fn discover_platforms(
         .collect();
     platforms.sort();
     if platforms.is_empty() {
-        return Err(match filter {
+        return Err(ExtractError::input(match filter {
             Some(f) => format!("no platform directory named {f} under {}", input.display()),
             None => format!(
                 "no MCD platform directories found under {}",
                 input.display()
             ),
-        }
-        .into());
+        }));
     }
     Ok(platforms)
 }

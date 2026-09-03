@@ -6,7 +6,8 @@
 
 use crate::cp1252;
 
-fn finish(h: u32) -> u32 {
+/// Masks to 31 bits and remaps `0` to `5`, as every pooled hash is.
+pub(crate) fn finish(h: u32) -> u32 {
     let h = h & 0x7FFF_FFFF;
     if h == 0 {
         5

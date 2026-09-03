@@ -1,11 +1,5 @@
-//! Loader for the per-EV pattern files in `Patterns/<platform>/<BV>/PAT_*`.
-//!
-//! Each file describes one ECU Variant and lists the
-//! `(odx_file_identifier, odx_file_version)` pairs it matches.  At runtime,
-//! after we've read DID 0xF19E (ASAM/ODX File Identifier) and DID 0xF1A2
-//! (ASAM/ODX File Version) from the ECU, we use these patterns to map the
-//! response to a specific EV — and therefore to its `MWB_EV_*.json` /
-//! `DTCDOP_VAGUDS_EV_*.json` data files.
+//! `Patterns/<platform>/<BV>/PAT_*` loader and variant matching: the DID
+//! `0xF19E` / `0xF1A2` pair read from the ECU selects the ECU variant.
 
 use crate::decode::{self, SectionError};
 use crate::model::EcuVariantPattern;
@@ -16,14 +10,10 @@ pub fn parse_pattern(bytes: &[u8], label: &str) -> Result<EcuVariantPattern, Sec
     decode::parse(bytes, label)
 }
 
-/// Match a `(file_identifier, file_version)` pair (e.g. read from DIDs
-/// 0xF19E + 0xF1A2) against a list of patterns.  Returns the first match.
-/// An empty identifier never matches — on either side. Some patterns carry
-/// no `odx_file_identifier` at all (they key on `subsystem_part_number`,
-/// which is not something we read off the ECU), and an ECU that fails to
-/// answer DID `0xF19E` yields an empty identifier here. Comparing the two
-/// with `==` would pair them off and confidently select an arbitrary EV, so
-/// both are excluded before any comparison.
+/// First pattern matching `(file_identifier, file_version)`; else the first
+/// matching the identifier alone (some ECUs report another version).
+/// An empty identifier never matches on either side — some patterns key on
+/// part number only, and an ECU that fails `0xF19E` yields "" too.
 pub fn match_variant<'a>(
     patterns: &'a [EcuVariantPattern],
     file_identifier: &str,

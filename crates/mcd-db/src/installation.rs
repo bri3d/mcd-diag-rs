@@ -11,23 +11,14 @@
 //! Nothing here is hardcoded: the node numbering, the per-node module names
 //! and the value tables all come out of the MCD data.
 //!
-//! * A node's name is its parameter's `long_name_id`, which is `SFT000<hh>`
-//!   with `hh` the **VAG address word** — `SFT00001` is "Engine electronics"
-//!   (address 01), `SFT00017` the instrument cluster (address 17). That id is
-//!   resolved to text at extract time (`Parameter::translated_name`).
-//! * The **same** id is the `long_name_id` of the platform's
-//!   `MCD_DB_LOGICAL_LINK` objects, carried into `Routing/<platform>/routing`
-//!   as [`LogicalLink`](crate::model::LogicalLink). That is what ties a node
-//!   to a base variant, and thence to that module's CAN addresses — so a row
-//!   in the list can be clicked to connect to the module it names.
-//!
-//! See `docs/gateway-installation-list.md` for how the mechanism was derived
-//! from the shipped MCD database.
+//! A node's `long_name_id` is `SFT000<hh>` (`hh` = VAG address word); the
+//! same id names the platform's logical links, which is how a node maps to
+//! a base variant. Derivation: `docs/gateway-installation-list.md`.
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::codec::{decode_did, decode_structure_into, DecodedValue};
-use crate::model::{CanAddresses, DidDef, Dop, Parameter, RoutingTable, Structure};
+use crate::codec::{decode_did, decode_parameter_into, DecodedValue};
+use crate::model::{CanAddresses, DidDef, Dop, Protocol, RoutingTable, Structure};
 
 // ─── The DIDs ───────────────────────────────────────────────────────────────
 
@@ -70,15 +61,12 @@ pub struct NodeDef {
 /// on the gateway variant, and the difference is invisible from the DID alone.
 #[derive(Debug, Clone)]
 enum Layout {
-    /// One named parameter per node (`…_Node_0x76`). The node is in the name,
-    /// which is also where the module name comes from.
-    PerNode(Vec<(u8, Parameter)>),
-    /// One repeating `END-OF-PDU-FIELD` element covering the whole table
-    /// (`ECU present Bit 0`…`Bit 7`, repeated). Nothing names a node, so the
-    /// node **is** the sequential index of the decoded value — exactly the
-    /// documented `byte * 8 + bit` rule. Current MQB gateways use this shape,
-    /// so skipping it would leave the tab empty on those cars.
-    Repeating(DidDef),
+    /// One named parameter per node (`…_Node_0x76`): `(node, index into the
+    /// record's parameters)`. The name is also where the module name comes from.
+    PerNode(Vec<(u8, usize)>),
+    /// One repeating `END-OF-PDU-FIELD` element covering the table (current
+    /// MQB gateways). Nothing names a node: the node is the decoded row index.
+    Repeating,
 }
 
 /// The number of nodes a gateway table describes.
@@ -92,6 +80,8 @@ pub struct Column {
     /// ODIS label for the whole table (`Installation list, current
     /// installations`).
     pub label: String,
+    /// The record definition the table was found in.
+    def: DidDef,
     layout: Layout,
 }
 
@@ -99,30 +89,20 @@ impl Column {
     /// Decode one `0x22` response payload into `node → value`.
     fn decode(&self, raw: &[u8]) -> BTreeMap<u8, DecodedValue> {
         match &self.layout {
-            // Each node's parameter is decoded **on its own**, wrapped in a
-            // throwaway single-parameter structure, rather than by decoding
-            // the whole record and pairing rows with parameters by index. A
-            // parameter carries its own absolute `byte_position` /
-            // `bit_position`, so this reads the same bytes — and it is immune
-            // to the row/parameter count diverging, which it does on the
-            // gateway variants whose tables nest.
+            // Decode each parameter alone: positions are absolute, and row
+            // count and parameter count diverge on gateway variants whose
+            // tables nest.
             Layout::PerNode(nodes) => nodes
                 .iter()
-                .filter_map(|(node, param)| {
-                    let one = Structure {
-                        long_name: None,
-                        description: None,
-                        byte_size: None,
-                        parameters: vec![param.clone()],
-                    };
-                    let row = decode_structure_into(&one, raw).into_iter().next()?;
-                    Some((*node, row.value))
+                .filter_map(|&(node, i)| {
+                    let row = decode_parameter_into(&self.def.structure.parameters[i], raw)?;
+                    Some((node, row.value))
                 })
                 .collect(),
             // The repeating field decodes to one depth-0 "(repeating)" marker
             // followed by the elements' leaf rows in table order, so position
             // among those rows is the node number.
-            Layout::Repeating(def) => decode_did(def, raw)
+            Layout::Repeating => decode_did(&self.def, raw)
                 .into_iter()
                 .filter(|row| row.depth > 0)
                 .take(NODE_COUNT)
@@ -160,46 +140,19 @@ impl InstallationCatalog {
         let mut nodes: BTreeMap<u8, NodeDef> = BTreeMap::new();
 
         for did in LIST_DIDS {
-            let Some(def) = catalogs.iter().find_map(|c| c.get(&did)) else {
+            let Some(&def) = catalogs.iter().find_map(|c| c.get(&did)) else {
                 continue;
             };
-            let mut column_nodes = Vec::with_capacity(def.structure.parameters.len());
-            for param in &def.structure.parameters {
-                let Some(node) = param.long_name.as_deref().and_then(node_of) else {
-                    continue;
-                };
-                // Only an `SFT…` id names a module. Other ids on these
-                // parameters (e.g. the generic `MAS…` label every "control
-                // module reference number" byte carries) are table
-                // boilerplate, not a module name.
-                let sft_id = param
-                    .long_name_id
-                    .as_deref()
-                    .filter(|id| id.starts_with("SFT"))
-                    .map(str::to_string);
-                let entry = nodes.entry(node).or_insert_with(|| NodeDef {
-                    node,
-                    ..NodeDef::default()
-                });
-                if entry.sft_id.is_none() && sft_id.is_some() {
-                    entry.name = param.translated_name.clone().filter(|s| !s.is_empty());
-                    entry.sft_id = sft_id;
-                }
-                column_nodes.push((node, param.clone()));
-            }
-
-            let layout = if !column_nodes.is_empty() {
-                Layout::PerNode(column_nodes)
+            let per_node = per_node_params(def, &mut nodes);
+            let layout = if !per_node.is_empty() {
+                Layout::PerNode(per_node)
             } else if is_repeating_table(&def.structure) {
                 // The whole node space exists here, just unnamed; other
                 // tables on the same ECU may still name some of it.
-                for node in 0..NODE_COUNT {
-                    nodes.entry(node as u8).or_insert_with(|| NodeDef {
-                        node: node as u8,
-                        ..NodeDef::default()
-                    });
+                for node in 0..=u8::MAX {
+                    nodes.entry(node).or_insert_with(|| NodeDef::named(node));
                 }
-                Layout::Repeating((*def).clone())
+                Layout::Repeating
             } else {
                 // Neither shape — nothing to show for this table.
                 continue;
@@ -207,6 +160,7 @@ impl InstallationCatalog {
             columns.push(Column {
                 did,
                 label: def.display_name().unwrap_or("").to_string(),
+                def: def.clone(),
                 layout,
             });
         }
@@ -321,16 +275,45 @@ impl InstallationRow {
 
 // ─── Node → base variant ────────────────────────────────────────────────────
 
-/// Resolves a gateway node to the base variant it names.
-///
-/// Two routes, tried in order:
-///
-/// 1. **By text id** — the node's `SFT000<hh>` matched against the
-///    `long_name_id` of the platform's logical links. Exact, and the reason
-///    the extract carries links into the routing table at all.
-/// 2. **By CAN id** — the node number *is* the low byte of the module's UDS
-///    request id, so the request id can be reconstructed and looked up. This
-///    covers the nodes MCD leaves unnamed, which have no text id to match.
+impl NodeDef {
+    fn named(node: u8) -> Self {
+        NodeDef {
+            node,
+            ..NodeDef::default()
+        }
+    }
+}
+
+/// The `(node, parameter index)` pairs of a per-node table, registering each
+/// node — and the module name its `SFT…` id carries — in `nodes`. Empty for
+/// any other table shape.
+fn per_node_params(def: &DidDef, nodes: &mut BTreeMap<u8, NodeDef>) -> Vec<(u8, usize)> {
+    let mut out = Vec::new();
+    for (i, param) in def.structure.parameters.iter().enumerate() {
+        let Some(node) = param.long_name.as_deref().and_then(node_of) else {
+            continue;
+        };
+        // Only an `SFT…` id names a module; the generic `MAS…` label every
+        // "control module reference number" byte carries is table
+        // boilerplate.
+        let sft_id = param
+            .long_name_id
+            .as_deref()
+            .filter(|id| id.starts_with("SFT"))
+            .map(str::to_string);
+        let entry = nodes.entry(node).or_insert_with(|| NodeDef::named(node));
+        if entry.sft_id.is_none() && sft_id.is_some() {
+            entry.name = param.translated_name.clone().filter(|s| !s.is_empty());
+            entry.sft_id = sft_id;
+        }
+        out.push((node, i));
+    }
+    out
+}
+
+/// Resolves a gateway node to the base variant it names: by its `SFT000<hh>`
+/// text id against the platform's logical links, else by reconstructing the
+/// UDS request id from the node number (see [`request_ids`]).
 #[derive(Debug, Clone)]
 pub struct NodeResolver {
     /// `SFT…` → BV short name.
@@ -347,28 +330,19 @@ impl NodeResolver {
         // A UDS base variant and its KWP2000/TP2.0 sibling can share a text
         // id; the UDS one is what the installation list should offer, so it
         // wins regardless of map order.
+        let is_uds = |bv: &str| {
+            table
+                .addresses
+                .get(bv)
+                .is_none_or(|a| a.protocol == Protocol::Uds)
+        };
         let mut by_sft: HashMap<String, String> = HashMap::new();
         for (bv, link) in &table.links {
             let Some(sft) = link.long_name_id.clone() else {
                 continue;
             };
-            let is_uds = table
-                .addresses
-                .get(bv)
-                .is_none_or(|a| a.protocol == crate::model::Protocol::Uds);
-            match by_sft.entry(sft) {
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(bv.clone());
-                }
-                std::collections::hash_map::Entry::Occupied(mut e) => {
-                    let held_is_uds = table
-                        .addresses
-                        .get(e.get())
-                        .is_none_or(|a| a.protocol == crate::model::Protocol::Uds);
-                    if is_uds && !held_is_uds {
-                        e.insert(bv.clone());
-                    }
-                }
+            if is_uds(bv) || !by_sft.contains_key(&sft) {
+                by_sft.insert(sft, bv.clone());
             }
         }
         // A KWP2000/TP2.0 entry's `tx` is the shared TP2.0 setup id, not a
@@ -377,7 +351,7 @@ impl NodeResolver {
         let by_tx = table
             .addresses
             .iter()
-            .filter(|(_, a)| a.protocol == crate::model::Protocol::Uds)
+            .filter(|(_, a)| a.protocol == Protocol::Uds)
             .map(|(bv, a)| (a.tx, bv.clone()))
             .collect();
         let addresses = table
@@ -407,18 +381,13 @@ impl NodeResolver {
     }
 }
 
-/// The UDS request CAN ids a node number could be addressed by.
+/// UDS request ids a node could answer on.
 ///
-/// * Nodes `0x76`–`0x7F` are the OBD-legislated window: node `0x76 + k` is
-///   `0x7E0 + k` (engine `0x76` → `0x7E0`, transmission `0x77` → `0x7E1`).
-/// * Nodes `0xE0`–`0xEF` are the other side of that collision — `0x700 + node`
-///   would land back in the OBD window and silently resolve node `0xE0` to the
-///   *engine*. Nodes `0x01`–`0x09` and `0xF0`–`0xF7` are aliases whose primary
-///   node sits elsewhere, so `0x700 + node` is equally meaningless there.
-///   All three ranges get the 29-bit form only, and otherwise resolve by text
-///   id or not at all — no answer beats a confidently wrong one.
-/// * Everything else is `0x700 + node` in the 11-bit range, or
-///   `0x17FC00nn` for the modules on 29-bit normal-fixed addressing.
+/// `0x76..=0x7F` is the OBD window: `0x7E0 + (node - 0x76)`. `0x01..=0x09`
+/// and `0xE0..=0xF7` are aliases, or collide with that window under
+/// `0x700 + node` (node `0xE0` would claim the engine), so they get only
+/// the 29-bit `0x17FC00nn` form. Everything else: `0x700 + node`, then
+/// `0x17FC00nn`.
 pub fn request_ids(node: u8) -> Vec<u32> {
     match node {
         0x76..=0x7F => vec![0x7E0 + u32::from(node - 0x76)],

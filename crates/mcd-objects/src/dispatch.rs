@@ -13,14 +13,13 @@ use crate::loaders;
 use crate::stream::DbStream;
 use crate::value::Value;
 
-type Loader = fn(&mut DbStream) -> Result<Value>;
+pub(crate) type Loader = fn(&mut DbStream) -> Result<Value>;
 
 /// One row of the type catalog: wire tag, display name, parser.
 type ObjectType = (u16, &'static str, Loader);
 
 /// Every parseable MCD/ODX object type. **Sorted by tag** so the dispatcher
-/// can binary-search it; a row out of order trips the debug assertion in
-/// [`lookup`] on first use.
+/// can binary-search it; `object_types_sorted` in the tests checks the order.
 static OBJECT_TYPES: &[ObjectType] = &[
     (0x0002, "DB_KEY_VECTOR", loaders::db_key_vector),
     (0x0003, "DB_CASE", loaders::db_case),
@@ -34,7 +33,7 @@ static OBJECT_TYPES: &[ObjectType] = &[
     ),
     (0x0019, "DB_COMPU_SCALE", loaders::db_compu_scale),
     (0x001E, "DB_COMPU_SCALES", loaders::collection_u32),
-    (0x0020, "DB_DEFAULT_CASE", loaders::db_default_case),
+    (0x0020, "DB_DEFAULT_CASE", loaders::db_case_base),
     (0x0023, "DB_DIAG_CODED_TYPE", loaders::db_diag_coded_type),
     (0x0028, "DB_DOP_DTC", loaders::db_dop_dtc),
     (0x002C, "DB_DOP_SIMPLE_BASE", loaders::db_dop_simple_base),
@@ -122,11 +121,7 @@ static OBJECT_TYPES: &[ObjectType] = &[
         loaders::mcd_db_parameter_multiplexer,
     ),
     (0x00A4, "MCD_DB_PARAMETER", loaders::mcd_db_parameter),
-    (
-        0x00A5,
-        "MCD_DB_PARAMETER_SIMPLE",
-        loaders::mcd_db_parameter_simple,
-    ),
+    (0x00A5, "MCD_DB_PARAMETER_SIMPLE", loaders::mcd_db_parameter),
     (
         0x00A6,
         "MCD_DB_PARAMETER_STATIC_FIELD",
@@ -140,7 +135,7 @@ static OBJECT_TYPES: &[ObjectType] = &[
     (
         0x00A8,
         "MCD_DB_PARAMETER_STRUCT_FIELD",
-        loaders::mcd_db_parameter_struct_field,
+        loaders::mcd_db_protocol_parameter,
     ),
     (
         0x00AA,
@@ -164,11 +159,7 @@ static OBJECT_TYPES: &[ObjectType] = &[
         loaders::mcd_db_parameter_table_key,
     ),
     (0x00BE, "MCD_DB_SERVICE", loaders::mcd_db_service),
-    (
-        0x00BF,
-        "MCD_DB_SINGLE_ECU_JOB",
-        loaders::mcd_db_single_ecu_job,
-    ),
+    (0x00BF, "MCD_DB_SINGLE_ECU_JOB", loaders::mcd_db_job),
     (
         0x00C9,
         "MCD_DB_VEHICLE_CONNECTOR",
@@ -190,7 +181,7 @@ static OBJECT_TYPES: &[ObjectType] = &[
         "MCD_DB_VEHICLE_INFORMATION",
         loaders::mcd_db_vehicle_information,
     ),
-    (0x00F8, "MCD_DB_FLASH_JOB", loaders::mcd_db_flash_job),
+    (0x00F8, "MCD_DB_FLASH_JOB", loaders::mcd_db_job),
     (0x00FB, "MCD_INTERVAL", loaders::mcd_interval),
     (
         0x00FD,
@@ -207,7 +198,7 @@ static OBJECT_TYPES: &[ObjectType] = &[
     (
         0x0108,
         "MCD_DB_STOPCOMMUNICATION",
-        loaders::mcd_db_stopcommunication,
+        loaders::mcd_db_startcommunication,
     ),
     (
         0x010C,
@@ -253,10 +244,6 @@ static OBJECT_TYPES: &[ObjectType] = &[
 ];
 
 fn lookup(tag: u16) -> Option<&'static ObjectType> {
-    debug_assert!(
-        OBJECT_TYPES.windows(2).all(|w| w[0].0 < w[1].0),
-        "OBJECT_TYPES must be sorted strictly ascending by tag",
-    );
     OBJECT_TYPES
         .binary_search_by_key(&tag, |t| t.0)
         .ok()
@@ -293,7 +280,8 @@ pub fn load_object_if_exists(s: &mut DbStream) -> Result<Value> {
 }
 
 /// Parse a complete decompressed `.db` object. A correctly-parsed object
-/// leaves exactly the 3-byte trailer unconsumed.
+/// leaves exactly the 3-byte `#>\0` sentinel unconsumed (`#<\0` for
+/// `MCD_DB_TABLE_PARAMETER`, which ends in named-stream framing).
 pub fn load_object(data: &[u8], strings: &StringStorage) -> Result<Value> {
     let mut s = DbStream::new(data, strings);
     let value = load_object_from_stream(&mut s)?;
@@ -303,4 +291,17 @@ pub fn load_object(data: &[u8], strings: &StringStorage) -> Result<Value> {
         return Err(ObjError::Trailing { object, remaining });
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OBJECT_TYPES;
+
+    #[test]
+    fn object_types_sorted() {
+        assert!(
+            OBJECT_TYPES.windows(2).all(|w| w[0].0 < w[1].0),
+            "OBJECT_TYPES must be sorted strictly ascending by tag"
+        );
+    }
 }

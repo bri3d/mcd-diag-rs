@@ -1,9 +1,6 @@
 //! `pack-data` — bundle the runtime MCD data set into a single ZIP.
 //!
-//! Thin CLI wrapper around [`mcd_db::pack::pack_data`]; see that module
-//! for the design rationale (parallel layout, postcard transcoding, etc.).
-//!
-//! Run via:
+//! Thin CLI wrapper around [`mcd_db::pack::pack_data`]. Run via:
 //!
 //! ```bash
 //! cargo run --release -p mcd-db --features tools --bin pack-data -- \
@@ -18,9 +15,7 @@ use mcd_db::pack::{pack_data, Format};
 use mcd_db::topology;
 use mimalloc::MiMalloc;
 
-/// The Windows system allocator serialises threads doing intensive
-/// small-object allocation; `parse` + `to_stdvec` both do.  Per-thread heaps
-/// remove the contention — the same reason the `mcd-extract` CLI uses it.
+/// Per-thread heaps: the Windows allocator serialises the parallel parse.
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 

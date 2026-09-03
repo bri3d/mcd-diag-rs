@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 use mcd_schema::{DiagService, Dop, LeafDop, Parameter};
 
+use crate::be;
 use crate::error::FlashError;
 
 type Result<T> = std::result::Result<T, FlashError>;
@@ -106,36 +107,23 @@ impl<'a> RequestBuilder<'a> {
             };
 
             let bit_position = param.bit_position;
-            let bit_length = leaf.and_then(|l| l.bit_length);
-            match bit_length {
+            let end = match leaf.and_then(|l| l.bit_length) {
                 // Sub-byte field: OR into place so the parameters sharing a
                 // byte (sub-function and its suppress-response bit, the two
                 // ALFID nibbles) combine.
                 Some(bits) if bits % 8 != 0 || bit_position % 8 != 0 => {
-                    let value = be_to_u64(&bytes);
                     if bits > 64 {
                         return Err(self.not_encodable(&name, "sub-byte field wider than 64 bits"));
                     }
-                    let mask = if bits == 64 {
-                        u64::MAX
-                    } else {
-                        (1u64 << bits) - 1
-                    };
-                    let shifted = (value & mask) << bit_position;
-                    let width = ((bits + bit_position).div_ceil(8)) as usize;
-                    grow(&mut buf, at + width);
-                    for i in 0..width {
-                        let byte = (shifted >> (8 * (width - 1 - i))) as u8;
-                        buf[at + i] |= byte;
-                    }
-                    cursor = cursor.max(at + width);
+                    or_bits(&mut buf, at, be::decode(&bytes), bit_position, bits)
                 }
                 _ => {
                     grow(&mut buf, at + bytes.len());
                     buf[at..at + bytes.len()].copy_from_slice(&bytes);
-                    cursor = cursor.max(at + bytes.len());
+                    at + bytes.len()
                 }
-            }
+            };
+            cursor = cursor.max(end);
         }
         Ok(buf)
     }
@@ -161,7 +149,7 @@ impl<'a> RequestBuilder<'a> {
                     let width = width.ok_or_else(|| {
                         self.not_encodable(name, "integer given for a variable-length parameter")
                     })?;
-                    to_be(*v, width)
+                    be::encode(*v, width)
                 }
                 FieldValue::Label(label) => {
                     let width = width.ok_or_else(|| {
@@ -169,7 +157,7 @@ impl<'a> RequestBuilder<'a> {
                     })?;
                     let coded = coded_value(leaf, &serde_json::Value::String(label.clone()))
                         .ok_or_else(|| self.not_encodable(name, "no such TEXTTABLE option"))?;
-                    to_be(coded, width)
+                    be::encode(coded, width)
                 }
             }));
         }
@@ -202,7 +190,7 @@ impl<'a> RequestBuilder<'a> {
 
         let coded = coded_value(leaf, literal)
             .ok_or_else(|| self.not_encodable(name, "constant does not resolve to a number"))?;
-        Ok(Some(to_be(coded, width)))
+        Ok(Some(be::encode(coded, width)))
     }
 
     fn not_encodable(&self, param: &str, why: &'static str) -> FlashError {
@@ -265,19 +253,21 @@ fn coded_value(leaf: Option<&LeafDop>, literal: &serde_json::Value) -> Option<u6
     }
 }
 
-fn to_be(value: u64, width: usize) -> Vec<u8> {
-    let full = value.to_be_bytes();
-    if width >= full.len() {
-        let mut out = vec![0u8; width - full.len()];
-        out.extend_from_slice(&full);
-        out
+/// ORs the low `bits` of `value`, shifted up by `bit_position`, into the
+/// bytes at `at`. Returns the end of the bytes touched.
+fn or_bits(buf: &mut Vec<u8>, at: usize, value: u64, bit_position: u32, bits: u32) -> usize {
+    let mask = if bits == 64 {
+        u64::MAX
     } else {
-        full[full.len() - width..].to_vec()
+        (1u64 << bits) - 1
+    };
+    let shifted = (value & mask) << bit_position;
+    let width = (bits + bit_position).div_ceil(8) as usize;
+    grow(buf, at + width);
+    for i in 0..width {
+        buf[at + i] |= (shifted >> (8 * (width - 1 - i))) as u8;
     }
-}
-
-fn be_to_u64(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0u64, |acc, b| (acc << 8) | *b as u64)
+    at + width
 }
 
 fn grow(buf: &mut Vec<u8>, len: usize) {

@@ -91,16 +91,6 @@ pub fn view(state: &State) -> Element<'_, Message> {
 // ─── Setup panel ────────────────────────────────────────────────────────────
 
 fn setup_panel(state: &State) -> Element<'_, Message> {
-    let mcd_row = row![
-        text("MCD root:").width(Length::Fixed(110.0)),
-        text_input("path to MCD_Data_Output", &state.mcd_root_input)
-            .on_input(Message::McdRootChanged)
-            .width(Length::Fixed(500.0)),
-        button("Browse…").on_press(Message::BrowseMcdRoot),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
     let platforms_pick: Element<'_, Message> = pick_list(
         state.platforms.clone(),
         state.selected_platform.clone(),
@@ -150,26 +140,27 @@ fn setup_panel(state: &State) -> Element<'_, Message> {
         InterfaceKind::DoIp => {
             iface_row = iface_row.push(text("Host:"));
             iface_row = iface_row.push(
-                text_input("169.254.x.x[:port]", &state.doip_host)
+                text_input("169.254.x.x[:port]", &state.doip.host)
                     .on_input(Message::DoIpHostChanged)
                     .width(Length::Fixed(200.0)),
             );
-            let scan = button(if state.doip_scanning {
+            let scan = button(if state.doip.scanning {
                 "Scanning…"
             } else {
                 "Scan"
             })
-            .on_press_maybe((!state.doip_scanning).then_some(Message::DiscoverDoIp));
+            .on_press_maybe((!state.doip.scanning).then_some(Message::DiscoverDoIp));
             iface_row = iface_row.push(scan);
-            if !state.doip_entities.is_empty() {
+            if !state.doip.entities.is_empty() {
                 let selected = state
-                    .doip_entities
+                    .doip
+                    .entities
                     .iter()
-                    .find(|e| e.host == state.doip_host.trim())
+                    .find(|e| e.host == state.doip.host.trim())
                     .cloned();
                 iface_row = iface_row.push(
                     pick_list(
-                        state.doip_entities.as_slice(),
+                        state.doip.entities.as_slice(),
                         selected,
                         Message::DoIpEntityChosen,
                     )
@@ -217,7 +208,16 @@ fn setup_panel(state: &State) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .into()
     } else {
-        mcd_row.into()
+        row![
+            text("MCD root:").width(Length::Fixed(110.0)),
+            text_input("path to MCD_Data_Output", &state.mcd_root_input)
+                .on_input(Message::McdRootChanged)
+                .width(Length::Fixed(500.0)),
+            button("Browse…").on_press(Message::BrowseMcdRoot),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
     };
 
     column![source_row, pick_row, iface_row, action_row]

@@ -1,23 +1,19 @@
 //! In-memory index of an MCD_Data_Output data set.
 //!
-//! The raw dump is large (PIDs alone ~8 GB), so [`McdIndex`] never reads
-//! heavy content up front.  It walks the layout once — recording which
-//! platforms and Base Variants exist and the relative path of each per-BV
-//! data file — and reads file *contents* on demand through its [`McdSource`]
-//! via the `load_*` methods on [`BaseVariantIndex`].
-//!
-//! The source can be a loose directory tree or a packed `MCD_Data_Output.zip`
-//! (see [`McdSource`]); the index API is identical either way.
+//! [`McdIndex`] walks the layout once (platforms, base variants, per-BV file
+//! paths) and reads contents on demand through the `load_*` methods on
+//! [`BaseVariantIndex`]. The [`McdSource`] may be a directory or a ZIP; the
+//! API is identical either way.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::decode::{self, SectionError};
-use crate::freezeframe::{FreezeFrameCatalog, FreezeFrameRecord};
+use crate::freezeframe::FreezeFrameCatalog;
 use crate::model::{
     BasicSettingsFile, DidDef, Dtc, EcuVariantPattern, OutputTestsFile, Protocol, ServicesFile,
 };
-use crate::mwb::{self, Mwb};
+use crate::mwb::Mwb;
 use crate::source::McdSource;
 
 /// A per-base-variant data section: the top-level directory it lives in and
@@ -47,28 +43,46 @@ impl Section {
         Section::Services,
     ];
 
-    /// `(top-level directory, file-name prefix)`.
-    const fn parts(self) -> (&'static str, &'static str) {
+    /// Top-level directory.
+    pub const fn dir(self) -> &'static str {
         match self {
-            Section::Dtcs => ("DTCs", "DTCDOP_VAGUDS_"),
-            Section::Patterns => ("Patterns", "PAT_"),
-            Section::Adapts => ("Adapts", "ADP_"),
-            Section::Coding => ("Coding", "VRC_"),
-            Section::FreezeFrame => ("FreezeFrame", "FF_"),
-            Section::BasicSettings => ("BasicSettings", "BS_"),
-            Section::OutputTests => ("OutputTests", "OT_"),
-            Section::Services => ("Services", "SVC_"),
+            Section::Dtcs => "DTCs",
+            Section::Patterns => "Patterns",
+            Section::Adapts => "Adapts",
+            Section::Coding => "Coding",
+            Section::FreezeFrame => "FreezeFrame",
+            Section::BasicSettings => "BasicSettings",
+            Section::OutputTests => "OutputTests",
+            Section::Services => "Services",
         }
     }
 
-    pub const fn dir(self) -> &'static str {
-        self.parts().0
-    }
-
+    /// File-name prefix of the per-ECU-variant files.
     pub const fn prefix(self) -> &'static str {
-        self.parts().1
+        match self {
+            Section::Dtcs => "DTCDOP_VAGUDS_",
+            Section::Patterns => "PAT_",
+            Section::Adapts => "ADP_",
+            Section::Coding => "VRC_",
+            Section::FreezeFrame => "FF_",
+            Section::BasicSettings => "BS_",
+            Section::OutputTests => "OT_",
+            Section::Services => "SVC_",
+        }
     }
 }
+
+/// Every top-level directory of a data set: `PIDs`, `Routing`, and one per
+/// [`Section`]. The one list `pack-data` and the ZIP reader both use.
+pub const SECTION_DIRS: [&str; Section::ALL.len() + 2] = {
+    let mut dirs = ["PIDs", "Routing", "", "", "", "", "", "", "", ""];
+    let mut i = 0;
+    while i < Section::ALL.len() {
+        dirs[i + 2] = Section::ALL[i].dir();
+        i += 1;
+    }
+    dirs
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct McdIndex {
@@ -130,48 +144,15 @@ impl McdIndex {
 
             let (_, bv_dirs) = source.list(&format!("PIDs/{platform_name}"));
             for bv_name in bv_dirs {
-                let bv_rel = format!("PIDs/{platform_name}/{bv_name}");
-                let (files, _) = source.list(&bv_rel);
-
-                let mut bv_pids_path = None;
-                let mut ev_pids = BTreeMap::new();
-                for name in files {
-                    let Some(stem) = data_file_stem(&name) else {
-                        continue;
-                    };
-                    if stem.starts_with("MWB_BV_") {
-                        bv_pids_path = Some(format!("{bv_rel}/{name}"));
-                    } else if let Some(short) = stem.strip_prefix("MWB_EV_") {
-                        ev_pids.insert(format!("EV_{short}"), format!("{bv_rel}/{name}"));
-                    }
-                }
-
-                platform.base_variants.insert(
-                    bv_name.clone(),
-                    BaseVariantIndex {
-                        name: bv_name.clone(),
-                        protocol: Protocol::Uds,
-                        source: source.clone(),
-                        bv_pids_path,
-                        ev_pids,
-                        dirs: Section::ALL
-                            .iter()
-                            .filter_map(|&sec| {
-                                let rel = format!("{}/{platform_name}/{bv_name}", sec.dir());
-                                source.dir_exists(&rel).then_some((sec, rel))
-                            })
-                            .collect(),
-                    },
-                );
+                let bv = BaseVariantIndex::index(&source, &platform_name, bv_name);
+                platform.base_variants.insert(bv.name.clone(), bv);
             }
             platforms.insert(platform_name, platform);
         }
 
-        // Pair KWP2000-on-TP2.0 base variants (routing-only stubs) with their
-        // UDS sibling's data so they're selectable and fully decodable over
-        // TP2.0. The KWP BV inherits the sibling's section paths; only its
-        // `name`/`protocol` differ. Orphans with no UDS sibling on the platform
-        // are skipped — there'd be nothing to decode.
+        // A KWP2000/TP2.0 BV is a routing-only stub: it takes its UDS
+        // sibling's section paths, differing only in name and protocol.
+        // Orphans with no UDS sibling are hidden.
         for platform in platforms.values_mut() {
             let Some(table) = crate::routing::load_routing(&source, &platform.name) else {
                 continue;
@@ -204,6 +185,42 @@ impl McdIndex {
 }
 
 impl BaseVariantIndex {
+    /// Locate one BV's files: its `MWB_*` tables and each section directory
+    /// it publishes. Directory listings only — never file contents.
+    fn index(source: &McdSource, platform: &str, name: String) -> Self {
+        let bv_rel = format!("PIDs/{platform}/{name}");
+        let (files, _) = source.list(&bv_rel);
+        let mut bv_pids_path = None;
+        let mut ev_pids = BTreeMap::new();
+        // `files` is sorted, so `.postcard` (last) wins over `.json` when
+        // both exist.
+        for file in files {
+            let Some(stem) = data_file_stem(&file) else {
+                continue;
+            };
+            if stem.starts_with("MWB_BV_") {
+                bv_pids_path = Some(format!("{bv_rel}/{file}"));
+            } else if let Some(short) = stem.strip_prefix("MWB_EV_") {
+                ev_pids.insert(format!("EV_{short}"), format!("{bv_rel}/{file}"));
+            }
+        }
+        let dirs = Section::ALL
+            .iter()
+            .filter_map(|&sec| {
+                let rel = format!("{}/{platform}/{name}", sec.dir());
+                source.dir_exists(&rel).then_some((sec, rel))
+            })
+            .collect();
+        BaseVariantIndex {
+            name,
+            protocol: Protocol::Uds,
+            source: source.clone(),
+            bv_pids_path,
+            ev_pids,
+            dirs,
+        }
+    }
+
     /// The directory this BV publishes `section` under, if any.
     pub fn section_dir(&self, section: Section) -> Option<&str> {
         self.dirs.get(&section).map(String::as_str)
@@ -252,36 +269,15 @@ impl BaseVariantIndex {
 
     /// Load the Base-Variant measured-value table (`MWB_BV_*`).
     pub fn load_bv_pids(&self) -> Option<Result<Mwb, SectionError>> {
-        let rel = self.bv_pids_path.clone()?;
-        Some(self.read_mwb(&rel))
+        Some(self.read(self.bv_pids_path.as_deref()?))
     }
 
     /// Load an EV measured-value table by short name (e.g.
     /// `"EV_ECM00CSI01105E907309A_001"`).  Revision-tolerant: an EV reporting
     /// `_001` still finds `MWB_EV_X_003` if that is all that is on disk.
     pub fn load_ev_pids(&self, short_name: &str) -> Option<Result<Mwb, SectionError>> {
-        let rel = self.ev_pids_rel(short_name)?.to_string();
-        Some(self.read_mwb(&rel))
-    }
-
-    fn ev_pids_rel(&self, short_name: &str) -> Option<&str> {
-        if let Some(p) = self.ev_pids.get(short_name) {
-            return Some(p);
-        }
-        let target = strip_revision(short_name);
-        self.ev_pids
-            .iter()
-            .find(|(k, _)| strip_revision(k) == target)
-            .map(|(_, v)| v.as_str())
-    }
-
-    /// `Mwb` indexes its DIDs on the way in, so it does not go through `read`.
-    fn read_mwb(&self, rel: &str) -> Result<Mwb, SectionError> {
-        let bytes = self.source.read(rel).map_err(|source| SectionError::Io {
-            path: rel.to_string(),
-            source,
-        })?;
-        mwb::parse_mwb(&bytes, rel)
+        let key = find_revision_tolerant(self.ev_pids.keys().map(String::as_str), short_name)?;
+        Some(self.read(&self.ev_pids[key]))
     }
 
     /// All `PAT_*` ECU-variant patterns for this BV. A file that fails to
@@ -337,32 +333,19 @@ impl BaseVariantIndex {
         self.load_bv(Section::Services, Section::Services.prefix())
     }
 
-    /// This ECU variant's own freeze-frame schema catalog (`FF_EV_*`).
-    ///
-    /// `None` is the common case, not the exception: `mcd-extract` only emits
-    /// one when the *variant's own* layer declares `MUX_DTCExtenDataRecor`,
-    /// and most variants inherit the base variant's instead (the engine ECU
-    /// on VW37X has 858 variants and 37 `FF_EV_*` files). Use
-    /// [`load_freezeframe`](Self::load_freezeframe) to pick that up.
+    /// This variant's own `FF_EV_*`. Usually `None`: `mcd-extract` writes one
+    /// only when the variant's own layer declares the MUX. Prefer
+    /// [`load_freezeframe`](Self::load_freezeframe).
     pub fn load_ev_freezeframe(
         &self,
         ev: &str,
     ) -> Option<Result<FreezeFrameCatalog, SectionError>> {
-        Some(
-            self.load_ev::<Vec<FreezeFrameRecord>>(Section::FreezeFrame, ev)?
-                .map(|records| FreezeFrameCatalog { records }),
-        )
+        self.load_ev(Section::FreezeFrame, ev)
     }
 
-    /// The Base-Variant freeze-frame schema catalog (`FF_BV_*`) — a superset
-    /// of the per-EV files: on VW37X `BV_EnginContrModul1UDS` it carries
-    /// records `0x01`/`0x02`/`0x70`/`0x71` *and* the OBD `0x91`-`0x93` group
-    /// the per-EV files omit.
+    /// The base variant's `FF_BV_*` — a superset of every per-EV file.
     pub fn load_bv_freezeframe(&self) -> Option<Result<FreezeFrameCatalog, SectionError>> {
-        Some(
-            self.load_bv::<Vec<FreezeFrameRecord>>(Section::FreezeFrame, "FF_BV_")?
-                .map(|records| FreezeFrameCatalog { records }),
-        )
+        self.load_bv(Section::FreezeFrame, "FF_BV_")
     }
 
     /// The catalog to decode `0x19 0x06` responses with: this ECU variant's
@@ -402,23 +385,32 @@ fn find_ev_file(
             return Some(exact);
         }
     }
-    let target = strip_revision(short_name);
     let (files, _) = source.list(dir);
-    for name in files {
-        let Some(stem) = data_file_stem(&name) else {
-            continue;
-        };
-        if let Some(rest) = stem.strip_prefix(prefix) {
-            if strip_revision(rest) == target {
-                return Some(format!("{dir}/{name}"));
-            }
-        }
-    }
-    None
+    let stems = files
+        .iter()
+        .filter_map(|n| data_file_stem(n)?.strip_prefix(prefix));
+    let stem = find_revision_tolerant(stems, short_name)?;
+    files
+        .iter()
+        .find(|n| data_file_stem(n).is_some_and(|s| s.ends_with(stem)))
+        .map(|name| format!("{dir}/{name}"))
+}
+
+/// The name equal to `wanted`, else the first equal to it with the trailing
+/// `_NNN` revision stripped from both.
+pub fn find_revision_tolerant<'a>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    wanted: &str,
+) -> Option<&'a str> {
+    let target = strip_revision(wanted);
+    names
+        .clone()
+        .find(|n| *n == wanted)
+        .or_else(|| names.clone().find(|n| strip_revision(n) == target))
 }
 
 /// Drop a trailing `_NNN` revision suffix.
-fn strip_revision(short: &str) -> &str {
+pub fn strip_revision(short: &str) -> &str {
     if let Some(pos) = short.rfind('_') {
         let suffix = &short[pos + 1..];
         if suffix.len() >= 2 && suffix.chars().all(|c| c.is_ascii_digit()) {
@@ -455,10 +447,6 @@ mod tests {
         })
     }
 
-    /// Most ECU variants have no `FF_EV_*` of their own — `mcd-extract` only
-    /// writes one when the variant's *own* layer declares the extended-data
-    /// MUX — so the base variant's catalog has to stand in, or `0x19 0x06`
-    /// responses decode to nothing.
     #[test]
     fn freezeframe_falls_back_to_the_base_variant_catalog() {
         let tmp = tempfile::tempdir().unwrap();

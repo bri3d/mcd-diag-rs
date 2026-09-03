@@ -1,76 +1,18 @@
-//! The pre-programming steps, against a real catalog.
-//!
-//! `checkProgrammingPreconditions` decoding — the retry that sends OBD-II mode
-//! `$04` turns on the ECU naming exactly one precondition, so the list has to
-//! decode to one identifiable entry — and the bus-quieting requests the
-//! sequence builds around it. Reads `$MCD_ROOT`, else
-//! `dist/MCD_Data_Output[.zip]`, and skips when there is none.
+//! The pre-programming steps against a real catalog: precondition-list
+//! decoding (the `$04` retry needs exactly one identifiable entry) and the
+//! bus-quieting requests. Reads `$MCD_ROOT`, else `dist/MCD_Data_Output[.zip]`;
+//! skips when absent.
 
-use std::path::Path;
-
-use mcd_db::index::McdIndex;
 use mcd_flash::{
     Alfids, FlashPlan, FormatId, Sequence, ServiceCatalog, SpecVersion, READINESS_CODE_NOT_RESET,
 };
 
+mod common;
+use common::open_index;
+
 /// A base variant whose protocol layer declares the generic precondition
 /// routine — every UDS engine controller does.
 const ENGINE: &str = "BV_EnginContrModul1UDS";
-
-fn open_index() -> Option<McdIndex> {
-    let from_env = std::env::var("MCD_ROOT").ok();
-    let candidates: Vec<&str> = match from_env.as_deref() {
-        Some(path) => vec![path],
-        None => vec![
-            "../../dist/MCD_Data_Output.zip",
-            "../../dist/MCD_Data_Output",
-        ],
-    };
-    for candidate in candidates {
-        let path = Path::new(candidate);
-        if !path.exists() {
-            continue;
-        }
-        let opened = if path.is_dir() {
-            McdIndex::scan(path)
-        } else {
-            McdIndex::open_zip(path)
-        };
-        return match opened {
-            Ok(index) => Some(index),
-            Err(e) => panic!("{candidate}: {e}"),
-        };
-    }
-    println!("SKIPPED: no MCD_ROOT and no dist/MCD_Data_Output[.zip] — run `just package-data`");
-    None
-}
-
-/// The coded value of one precondition, read out of the routine's own
-/// response DOP rather than assumed.
-fn code_for(services: &mcd_schema::ServicesFile, name: &str) -> Option<u8> {
-    let service = services
-        .services
-        .iter()
-        .find(|s| s.short_name.contains("CheckProgrPreco"))?;
-    let list = service
-        .pos_response
-        .as_ref()?
-        .parameters
-        .iter()
-        .find(|p| p.short_name.as_deref() == Some("Param_ProgrPrecoList"))?;
-    let mcd_schema::Dop::EndOfPdu { structure, .. } = list.dop.as_ref()? else {
-        return None;
-    };
-    let mcd_schema::Dop::Leaf(leaf) = structure.parameters.first()?.dop.as_ref()? else {
-        return None;
-    };
-    leaf.compu_scales
-        .iter()
-        .find(|s| s.long_name.as_deref() == Some(name))?
-        .lower_limit
-        .as_u64()
-        .map(|v| v as u8)
-}
 
 #[test]
 fn the_precondition_list_decodes_to_database_names() {
@@ -84,15 +26,14 @@ fn the_precondition_list_decodes_to_database_names() {
         let Some(Ok(services)) = bv.load_services() else {
             continue;
         };
-        let Some(code) = code_for(&services, READINESS_CODE_NOT_RESET) else {
+        let seq = ServiceCatalog::new(&services);
+        let Some(code) = seq.precondition_code(READINESS_CODE_NOT_RESET) else {
             println!(
-                "SKIPPED: this data set has no precondition response DOP — it predates \
-                 `pos_response` extraction; re-run `just package-data`"
+                "SKIPPED: catalog has no precondition response DOP; re-run `just package-data`"
             );
             return;
         };
-
-        let seq = ServiceCatalog::new(&services);
+        let code = code as u8;
 
         // 71 01 0203 — the routine echo alone is the all-clear.
         assert_eq!(seq.preconditions(&[0x71, 0x01, 0x02, 0x03]), Ok(Vec::new()));
@@ -161,10 +102,7 @@ fn the_pre_and_post_programming_requests_come_out_of_the_data() {
         let seq = Sequence::new(&plan, &services);
 
         let Ok(off) = seq.control_dtc_setting(false) else {
-            println!(
-                "SKIPPED: this data set carries no ControlDTCSetting — it predates the \
-                 pre-programming service extraction; re-run `just package-data`"
-            );
+            println!("SKIPPED: catalog has no ControlDTCSetting; re-run `just package-data`");
             return;
         };
         // 85 <type | suppress bit> <DTC group>. The type and the group come

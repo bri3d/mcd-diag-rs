@@ -56,13 +56,7 @@ const PREVIEW: usize = 24;
 
 fn hex(bytes: &[u8]) -> String {
     let head = bytes.len().min(PREVIEW);
-    let mut out = String::with_capacity(head * 3 + 16);
-    for (i, b) in bytes[..head].iter().enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        out.push_str(&format!("{b:02X}"));
-    }
+    let mut out = mcd_db::encode::hex_bytes(&bytes[..head]);
     if bytes.len() > head {
         out.push_str(&format!(" … {} bytes", bytes.len()));
     }
@@ -146,6 +140,7 @@ impl<T: TransportLayer> TransportLayer for Traced<'_, T> {
             }
             item
         });
+        // Per item, so a response-pending frame restarts the deadline.
         let bounded = automotive::StreamExt::timeout(traced, self.deadline.get());
         Box::pin(automotive::StreamExt::map(bounded, |item| {
             item.unwrap_or(Err(automotive::Error::Timeout))
@@ -171,7 +166,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Layer {
         if !FORWARDED.iter().any(|t| meta.target().starts_with(t)) {
             return;
         }
-        let mut message = Message::default();
+        let mut message = MessageField::default();
         event.record(&mut message);
         let Some(text) = message.0 else { return };
         // Only warnings and errors are labelled; the rest are step names.
@@ -185,9 +180,9 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Layer {
 
 /// Pulls the `message` field out of an event, ignoring its other fields.
 #[derive(Default)]
-struct Message(Option<String>);
+struct MessageField(Option<String>);
 
-impl Visit for Message {
+impl Visit for MessageField {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
         if field.name() == "message" && self.0.is_none() {
             self.0 = Some(format!("{value:?}"));

@@ -1,22 +1,14 @@
-//! Loader for `FF_EV_*` freeze-frame files.
-//!
-//! Each file is a top-level array of [`FreezeFrameRecord`]s (JSON or
-//! postcard — see [`crate::decode`]); every entry describes the layout of an
-//! extended-data record returned by UDS
-//! `0x19 0x06` (ReportDTCExtDataRecordByDTCNumber).  An entry carries the
-//! range of record-ids that select it and an inline `obj` structure.
-//!
-//! [`FreezeFrameCatalog::lookup`] picks the entry whose
-//! `[lower_limit, upper_limit]` range covers a requested record id.
+//! `FF_*` freeze-frame loader: an array of [`FreezeFrameRecord`]s, each the
+//! layout of one UDS `0x19 0x06` extended-data record, selected by record-id
+//! range through [`FreezeFrameCatalog::lookup`].
 
 use crate::decode::{self, SectionError};
-// Re-exported so the historical `crate::freezeframe::FreezeFrameRecord` path
-// keeps resolving; the type itself lives in the shared `mcd-schema` crate.
 pub use crate::model::FreezeFrameRecord;
 
 /// A freeze-frame schema catalog — the records of one `FF_*.json`, plus a
 /// record-id range lookup.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(transparent)]
 pub struct FreezeFrameCatalog {
     pub records: Vec<FreezeFrameRecord>,
 }

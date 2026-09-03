@@ -1,9 +1,7 @@
 //! Integration tests against a real `MCD_Data_Output` data set.
 //!
-//! These tests are silently skipped when the data set isn't present (so CI
-//! still passes), and exercised on the maintainer's machine where
-//! `just package-data` leaves it at `dist/MCD_Data_Output[.zip]`. Either form
-//! works — see [`index`].
+//! Skipped when `dist/MCD_Data_Output[.zip]` (from `just package-data`) is
+//! absent, so CI passes without proprietary data.
 
 use std::path::{Path, PathBuf};
 
@@ -12,18 +10,14 @@ use mcd_db::index::{BaseVariantIndex, McdIndex, Section};
 use mcd_db::patterns::{match_variant, parse_pattern};
 use mcd_db::routing::RoutingCache;
 
-/// Walk upwards from the working directory looking for `dist/<name>` — where
-/// `just package-data` stages the data set — robust to `cargo test -p ...`
-/// and `cargo test --workspace`. The `mcd-db-processor/dist/` path is the
-/// pre-split layout, still probed so an older checkout keeps working.
+/// Walk up from the working directory for `dist/<name>`, so both
+/// `cargo test -p` and `cargo test --workspace` find it.
 fn find_artifact(name: &str) -> Option<PathBuf> {
     let mut here = std::env::current_dir().ok()?;
     for _ in 0..8 {
-        for prefix in [Path::new("dist"), Path::new("mcd-db-processor/dist")] {
-            let candidate = here.join(prefix).join(name);
-            if candidate.exists() {
-                return Some(candidate);
-            }
+        let candidate = here.join(Path::new("dist")).join(name);
+        if candidate.exists() {
+            return Some(candidate);
         }
         if !here.pop() {
             break;
@@ -40,13 +34,7 @@ fn data_zip() -> Option<PathBuf> {
     find_artifact("MCD_Data_Output.zip").filter(|p| p.is_file())
 }
 
-/// An index over whichever form of the data set is on disk — the loose
-/// `mcd-extract` tree if it's there, else the packed runtime ZIP.
-///
-/// The ZIP is what `just package-data` actually leaves behind, so preferring
-/// only the loose tree meant these tests silently skipped on a normal machine.
-/// `McdIndex` behaves identically against either source, which is the whole
-/// point of `McdSource` — so every test below can take either.
+/// The loose tree if present, else the packed ZIP; `McdIndex` treats both alike.
 fn index() -> Option<McdIndex> {
     if let Some(root) = mcd_root() {
         return Some(McdIndex::scan(&root).expect("scan loose tree"));
@@ -123,9 +111,7 @@ fn decodes_a_did_end_to_end() {
 fn routing_resolves_from_table() {
     let Some(idx) = index() else { return };
     let (platform, bv) = first_bv_with_pids(&idx).expect("a BV");
-    // Resolution reads `Routing/<platform>/routing.json`; a listed BV yields
-    // its real addresses, an unlisted one the ECM defaults — either way
-    // `get` returns a valid pair without panicking.
+    // Listed or not (ECM defaults), `get` returns a valid pair.
     let cache = RoutingCache::new();
     let addr = cache.get(&idx.source, platform, &bv.name);
     assert!(addr.tx != 0 && addr.rx != 0, "resolved {addr:?}");
@@ -369,10 +355,9 @@ fn gateway_installation_list_builds_and_resolves() {
     let rows = catalog.join(&responses, Some(&resolver));
 
     assert_eq!(rows.len(), catalog.nodes.len());
-    // A table that decodes *nothing* is one whose layout we failed to
-    // recognise; it would render as a column of dashes. (A table can fall a
-    // node or two short of the union legitimately — a `PerNode` table omits
-    // the gateway's own bit-16 slot while a `Repeating` one covers all 256.)
+    // A table decoding nothing is an unrecognised layout. (Falling a node or
+    // two short of the union is legitimate — a `PerNode` table omits the
+    // gateway's own slot.)
     for c in &catalog.columns {
         let filled = rows.iter().filter(|r| r.cells.contains_key(&c.did)).count();
         assert!(

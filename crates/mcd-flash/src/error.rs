@@ -1,5 +1,6 @@
 //! Errors raised while reading a flash container.
 
+use mcd_db::encode::hex_bytes;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -34,12 +35,6 @@ pub enum FlashError {
     MissingChild {
         parent: &'static str,
         child: &'static str,
-    },
-
-    #[error("{element}: missing required attribute {attribute}")]
-    MissingAttribute {
-        element: &'static str,
-        attribute: &'static str,
     },
 
     /// Shorter than the spec version requires. Longer is tolerated.
@@ -125,4 +120,24 @@ pub enum FlashError {
         semantic: &'static str,
         wanted: &'static str,
     },
+}
+
+impl FlashError {
+    /// Wraps a refusal with the step that sent `request`.
+    pub(crate) fn step(step: &str, request: &[u8], source: FlashError) -> FlashError {
+        FlashError::Step {
+            step: step.to_owned(),
+            request: hex_preview(request),
+            source: Box::new(source),
+        }
+    }
+}
+
+/// [`hex_bytes`], truncated: a `TransferData` request carries kilobytes.
+fn hex_preview(bytes: &[u8]) -> String {
+    const HEAD: usize = 12;
+    match bytes.len() {
+        n if n <= HEAD => hex_bytes(bytes),
+        n => format!("{} … {n} bytes", hex_bytes(&bytes[..HEAD])),
+    }
 }

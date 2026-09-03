@@ -1,11 +1,5 @@
-//! Default window height — as tall as the layout wants, capped by the monitor.
-//!
-//! The shell stacks the setup panel, a tab body, the status bar and the 120 px
-//! protocol log; the Flash tab's own body is 500 px of fixed-height list plus
-//! its option rows, so at the old 760 pt default the log fell off the bottom.
-//! Asking for the full height unconditionally would instead open a window
-//! taller than a 1080p screen, so [`default_height`] clamps to the primary
-//! monitor's work area (the desktop minus the taskbar).
+//! Default window height: 1080 pt, clamped by [`default_height`] to the
+//! primary monitor's work area so the log pane stays on screen.
 //!
 //! std-only, one `imp` per platform: Windows reads `SPI_GETWORKAREA`; anywhere
 //! else there is no query and the desired height is used as-is.

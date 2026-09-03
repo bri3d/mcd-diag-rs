@@ -15,7 +15,7 @@ use mcd_schema::{CanAddresses, DoIpAddressing, LogicalLink, Protocol, Tp20Addres
 use crate::error::Result;
 use crate::project::Project;
 use crate::translations::Translations;
-use crate::traverse::{field, perr, req, LAYER_DATA, PROJECT_DATA};
+use crate::traverse::{base_variant_name, field, find_default_value, LAYER_DATA, PROJECT_DATA};
 
 /// The CAN addressing of one base variant.
 pub struct RoutingEntry {
@@ -31,10 +31,7 @@ pub fn extract_routing(
     doip_tester: Option<u16>,
 ) -> Result<RoutingEntry> {
     let project_data = project.load_object_by_id(bv_pool_id, PROJECT_DATA)?;
-    let bv_name = field(req(&project_data, "ecu_base_variant_ref")?, "object_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| perr("project data has no ecu_base_variant_ref.object_id"))?
-        .to_string();
+    let bv_name = base_variant_name(&project_data)?;
     let layer = project.load_object_by_id(bv_pool_id, LAYER_DATA)?;
 
     // DoIP is an alternative transport for the same UDS base variant, so it is
@@ -116,45 +113,17 @@ pub fn extract_doip_tester(project: &Project) -> Option<u16> {
     find_param(&layer, "short_name", "CP_DoIPLogicalTesterAddress").map(|v| v as u16)
 }
 
-/// Depth-first search for an `MCD_DB_PROTOCOL_PARAMETER` whose `key` field
-/// (`long_name` for UDS comparams, `short_name` for the `CPM_VWTP_*` ones)
-/// equals `name`, returning its `default_mcd_value.value`.
+/// An integer comparam (`key` = `long_name` for UDS comparams, `short_name`
+/// for the `CPM_VWTP_*` ones).
 fn find_param(value: &Value, key: &str, name: &str) -> Option<u32> {
-    match value {
-        Value::Obj(obj) => {
-            if obj.get(key).and_then(Value::as_str) == Some(name) {
-                if let Some(v) = obj
-                    .get("default_mcd_value")
-                    .and_then(Value::as_obj)
-                    .and_then(|m| m.get("value"))
-                    .and_then(Value::as_int)
-                {
-                    return Some(v as u32);
-                }
-            }
-            obj.iter()
-                .find_map(|(_, child)| find_param(child, key, name))
-        }
-        Value::List(list) => list.iter().find_map(|child| find_param(child, key, name)),
-        _ => None,
-    }
+    find_default_value(value, key, name, Value::as_int).map(|v| v as u32)
 }
 
-/// Extract the platform's `MCD_DB_LOGICAL_LINK` objects, keyed by the base
-/// variant each one addresses.
-///
-/// The links live in the platform's `0.0.0@VI_<platform>.vi` vehicle-
-/// information pool under generated `object_XXXXXXXX` ids, so the pool is
-/// enumerated rather than looked up by name — it holds ~80 objects, so the
-/// cost is negligible next to a base-variant pool.
-///
-/// The payload worth carrying forward is `long_name_id` (`SFT000<hh>`, `hh`
-/// being the VAG address word). The gateway's installation-list parameters
-/// carry the same id per node, which is how a node number resolves to a base
-/// variant — and thence to that module's CAN addresses — with no hardcoded
-/// address table. See `docs/gateway-installation-list.md`.
-///
-/// A platform with no VI pool yields an empty map; that is not an error.
+/// The platform's `MCD_DB_LOGICAL_LINK`s keyed by base variant, from the
+/// `0.0.0@VI_<platform>.vi` pool (enumerated — its objects have generated ids;
+/// ~80 objects, cheap). `long_name_id` (`SFT000<hh>`) is the gateway
+/// installation-list join key; see `docs/gateway-installation-list.md`.
+/// No VI pool → empty map, not an error.
 pub fn extract_logical_links(
     project: &Project,
     translations: &Translations,
@@ -184,15 +153,10 @@ pub fn extract_logical_links(
             // A base variant can be reached by several links (a KWP link
             // alongside the UDS one); the first with a text id wins, since
             // that is the one carrying the node join key.
-            match out.entry(bv.to_string()) {
-                std::collections::btree_map::Entry::Vacant(e) => {
-                    e.insert(link);
-                }
-                std::collections::btree_map::Entry::Occupied(mut e) => {
-                    if e.get().long_name_id.is_none() && link.long_name_id.is_some() {
-                        e.insert(link);
-                    }
-                }
+            let replaces =
+                |held: &LogicalLink| held.long_name_id.is_none() && link.long_name_id.is_some();
+            if out.get(bv).is_none_or(replaces) {
+                out.insert(bv.to_string(), link);
             }
         }
     }

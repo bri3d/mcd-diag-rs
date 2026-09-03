@@ -1,16 +1,6 @@
-//! Text-id translation, sourced from the `TRANSLATEDTEXT` table of the MCD
-//! HSQLDB exported to CSV (`HSQLDB/.../TRANSLATEDTEXT.csv`).
-//!
-//! Two consumers:
-//!
-//! * DTC long names — [`Translations::translate`], which always yields a
-//!   string (the raw description when the id has no row).
-//! * Every other `long_name_id` in the database (`SFT…` module names, `IDE…`
-//!   record names, `MAS…` value-table labels) — [`apply_translated_names`]
-//!   walks a built section file and stamps a `translated_name` beside each
-//!   `long_name_id`, which is what turns
-//!   `Gateway_Component_List_Present_Node_0x76 = System present` into
-//!   `Engine electronics = available`.
+//! TEXTID → text from the HSQLDB `TRANSLATEDTEXT` CSV. [`Translations::translate`]
+//! serves DTC descriptions (always a string); [`Translations::lookup`] serves
+//! every other `long_name_id` via [`apply_translated_names`].
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -63,7 +53,7 @@ impl Translations {
 
     /// Resolve a DTC `LONG-NAME` to its translated text, falling back to
     /// `fallback` when the id is absent, untranslatable, or the catch-all
-    /// `MAS00194` (which the Python tool treats as no translation).
+    /// `MAS00194` (MCD's catch-all "no translation" id).
     pub fn translate(&self, long_name: Option<&str>, fallback: &str) -> String {
         match long_name {
             None | Some(NO_TRANSLATION_ID) => fallback.to_string(),
@@ -75,13 +65,8 @@ impl Translations {
         }
     }
 
-    /// Resolve a `long_name_id` to its ODIS display text.
-    ///
-    /// `None` when the id is absent, is the catch-all `MAS00194`, or has no
-    /// row — in every one of those cases the caller keeps the MCD engineering
-    /// name instead. The stored text is occasionally an XML-wrapped fragment
-    /// (`<?xml …?><String>a<BR/>b</String>`), so it is unwrapped to plain text
-    /// before being returned.
+    /// ODIS text for a `long_name_id`; `None` for absent/empty/`MAS00194`/no
+    /// row. XML-wrapped rows are unwrapped.
     pub fn lookup(&self, long_name_id: Option<&str>) -> Option<String> {
         let id = long_name_id?;
         if id.is_empty() || id == NO_TRANSLATION_ID {

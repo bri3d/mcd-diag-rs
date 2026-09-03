@@ -1,13 +1,6 @@
-//! Where MCD_Data_Output files come from at runtime — a loose directory
-//! tree or a packed ZIP archive of the same layout.
-//!
-//! The diagnostics GUI ships a single `MCD_Data_Output.zip` (built by the
-//! `pack-data` tool) and reads it directly via [`McdSource::Zip`]; the
-//! extractor tools and the dev workflow still use [`McdSource::Dir`].
-//!
-//! All relative paths handed to an [`McdSource`] are forward-slash separated
-//! and rooted at MCD_Data_Output, e.g.
-//! `"PIDs/VW37X/BV_GatewUDS/MWB_BV_BV_GatewUDS.json"`.
+//! Where MCD_Data_Output files come from — a loose directory tree or a packed
+//! ZIP of the same layout. Relative paths are forward-slash separated and
+//! rooted at MCD_Data_Output (`"PIDs/VW37X/BV_GatewUDS/MWB_BV_BV_GatewUDS.json"`).
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -15,19 +8,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Top-level section directories of an MCD_Data_Output tree.  Used to detect
-/// whether a ZIP archive nests the tree under an extra root directory.
-const SECTIONS: &[&str] = &[
-    "PIDs",
-    "Adapts",
-    "Coding",
-    "DTCs",
-    "FreezeFrame",
-    "BasicSettings",
-    "OutputTests",
-    "Patterns",
-    "Routing",
-];
+use crate::index::SECTION_DIRS;
 
 /// A source of MCD_Data_Output files.
 ///
@@ -118,17 +99,6 @@ impl McdSource {
         }
     }
 
-    /// Read a file as UTF-8 text (strict, like [`std::fs::read_to_string`]).
-    pub fn read_to_string(&self, rel: &str) -> io::Result<String> {
-        match self {
-            McdSource::Dir(root) => std::fs::read_to_string(join_rel(root, rel)),
-            McdSource::Zip(_) => {
-                let bytes = self.read(rel)?;
-                String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-            }
-        }
-    }
-
     /// Whether `rel` names an existing file.
     pub fn file_exists(&self, rel: &str) -> bool {
         match self {
@@ -209,16 +179,6 @@ impl McdSource {
             }
         }
     }
-
-    /// The on-disk path of `rel`, when this source is a directory.  Always
-    /// `None` for a ZIP — used by the extractor tools, which only ever run
-    /// against a directory tree (the ZIP omits the `Projects/` source data).
-    pub fn file_path(&self, rel: &str) -> Option<PathBuf> {
-        match self {
-            McdSource::Dir(root) => Some(join_rel(root, rel)),
-            McdSource::Zip(_) => None,
-        }
-    }
 }
 
 /// Join a forward-slash relative path onto a directory root.
@@ -235,7 +195,7 @@ fn join_rel(root: &Path, rel: &str) -> PathBuf {
 /// yields `"MCD_Data_Output/"`.
 fn detect_prefix(names: &[String]) -> String {
     let section_at_root = names.iter().any(|n| {
-        SECTIONS
+        SECTION_DIRS
             .iter()
             .any(|s| n.starts_with(s) && n[s.len()..].starts_with('/'))
     });
@@ -288,11 +248,7 @@ mod tests {
 
         assert!(src.is_zip());
         assert_eq!(src.read("Routing/VW37X/routing.json").unwrap(), b"{}");
-        assert_eq!(
-            src.read_to_string("PIDs/VW37X/BV_X/MWB_BV_BV_X.json")
-                .unwrap(),
-            "[]"
-        );
+        assert_eq!(src.read("PIDs/VW37X/BV_X/MWB_BV_BV_X.json").unwrap(), b"[]");
         assert!(src.file_exists("PIDs/VW37X/BV_X/MWB_EV_X_001.json"));
         assert!(!src.file_exists("PIDs/VW37X/BV_X/missing.json"));
         assert!(src.dir_exists("PIDs/VW37X/BV_X"));
@@ -303,8 +259,7 @@ mod tests {
         let (files, _) = src.list("PIDs/VW37X/BV_X");
         assert_eq!(files, ["MWB_BV_BV_X.json", "MWB_EV_X_001.json"]);
 
-        // A ZIP exposes no on-disk paths, and a missing entry is an error.
-        assert!(src.file_path("anything").is_none());
+        // A missing entry is an error.
         assert!(src.read("nope/x.json").is_err());
     }
 
@@ -335,6 +290,5 @@ mod tests {
         let (files, dirs) = src.list("PIDs/VW37X");
         assert_eq!(files, Vec::<String>::new());
         assert_eq!(dirs, ["BV_X"]);
-        assert!(src.file_path("PIDs/VW37X/BV_X/MWB_BV_BV_X.json").is_some());
     }
 }

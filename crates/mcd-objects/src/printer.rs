@@ -1,7 +1,5 @@
 //! Renders a `Value` tree as readable indented text for the CLI
-//! `dump-pool` / `dump-objects` debug commands. A debug aid for eyeballing
-//! raw MCD pool objects — its own clean format, deliberately *not* a
-//! reproduction of the legacy Python `pprint` dump.
+//! `dump-pool` / `dump-objects` debug commands.
 //!
 //! Shape:
 //!
@@ -16,15 +14,6 @@
 //!     - 1
 //!     - "Audi"
 //! ```
-//!
-//! * objects → a header line, then `key: …` children indented two spaces;
-//! * lists → `name [N]:`, then each element as `- …` (scalar) or an
-//!   indexed `[i]:` block (nested object / list);
-//! * integers print decimal, with a `(0x…)` annotation once `|n| >= 10`
-//!   (pool data is full of ids / offsets where hex is what you want);
-//! * strings are quoted so leading / trailing whitespace is visible;
-//! * `bytes` print as `<N bytes>` followed by space-separated hex, truncated
-//!   past 32 bytes.
 
 use std::fmt::Write;
 

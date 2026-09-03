@@ -10,41 +10,31 @@ use crate::model::{Dop, LeafDop, Parameter};
 
 // ─── Database constants ─────────────────────────────────────────────────────
 
-/// Coerce a database constant to its coded bit pattern.
-///
-/// Numeric coded values (`A_UINT32` etc.) arrive as JSON numbers. An
-/// `A_BYTEFIELD` coded value — e.g. the 24-bit "VW Common Control State"
-/// TEXTTABLE, whose options are `"000000"` / `"FFFFFF"` — is emitted by the
-/// extractor's `bytes_hex` as a separator-free hex *string*. Every string
-/// that reaches here is therefore hex (a bare `"FFFFFF"` is not a decimal
-/// number), with an optional `0x` prefix.
+/// Coerce a database constant to its coded bit pattern. Numbers as-is; a
+/// string is the extractor's `bytes_hex` for an `A_BYTEFIELD`, so it is
+/// always hex (optional `0x`), never decimal.
 pub fn json_u64(v: &serde_json::Value) -> Option<u64> {
-    if let Some(n) = v.as_u64() {
-        return Some(n);
-    }
-    if let Some(i) = v.as_i64() {
-        return Some(i as u64);
-    }
-    hex_str(v)
+    v.as_u64()
+        .or_else(|| v.as_i64().map(|i| i as u64))
+        .or_else(|| hex_str(v))
 }
 
 /// [`json_u64`] as a signed value, with a float fallback for limits the
 /// database declares as reals.
 pub fn json_i64(v: &serde_json::Value) -> Option<i64> {
-    if let Some(i) = v.as_i64() {
-        return Some(i);
-    }
-    if let Some(u) = v.as_u64() {
-        return Some(u as i64);
-    }
-    if let Some(f) = v.as_f64() {
-        return Some(f as i64);
-    }
-    hex_str(v).map(|u| u as i64)
+    v.as_i64()
+        .or_else(|| v.as_u64().map(|u| u as i64))
+        .or_else(|| v.as_f64().map(|f| f as i64))
+        .or_else(|| hex_str(v).map(|u| u as i64))
 }
 
 fn hex_str(v: &serde_json::Value) -> Option<u64> {
-    let s = v.as_str()?.trim();
+    v.as_str().and_then(parse_hex_u64)
+}
+
+/// Hex digits with an optional `0x` prefix, surrounding whitespace ignored.
+pub(crate) fn parse_hex_u64(s: &str) -> Option<u64> {
+    let s = s.trim();
     let hex = s
         .strip_prefix("0x")
         .or_else(|| s.strip_prefix("0X"))
@@ -56,10 +46,8 @@ fn hex_str(v: &serde_json::Value) -> Option<u64> {
 
 /// Read the `bits`-wide field at `byte_pos` / `bit_pos` out of `data`.
 ///
-/// `bit_pos` is the LSB offset within the assembled value — how the MWB dumps
-/// use it for sub-byte fields (verified against their `bit_mask` values: a
-/// 1-bit field at `bit_pos` 4 with mask `0x01` means "bit 4, LSB-first").
-/// Byte-aligned fields always have `bit_pos` 0.
+/// `bit_pos` is the LSB offset within the assembled value (a 1-bit field at
+/// `bit_pos` 4 is bit 4); byte-aligned fields have `bit_pos` 0.
 pub fn read_bits(
     data: &[u8],
     byte_pos: usize,
@@ -124,6 +112,7 @@ fn region(
     Ok(byte_pos..end)
 }
 
+/// `region` rejects `bits > 64`; the `>= 64` arm is defensive.
 fn mask(bits: u32) -> u64 {
     if bits >= 64 {
         u64::MAX

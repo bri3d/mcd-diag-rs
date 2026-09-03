@@ -9,6 +9,7 @@ pub mod cp1252;
 mod error;
 mod hash;
 mod storage;
+pub mod utf16le;
 
 pub use error::{Result, StringError};
 pub use hash::{djb2_ascii, djb2_unicode};

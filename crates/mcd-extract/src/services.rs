@@ -8,9 +8,9 @@ use serde_json::{json, Value as J};
 
 use crate::error::Result;
 use crate::layer_stack::{resolve_services, ResolvedService};
-use crate::parse_dop::parse_dop;
+use crate::parse_dop::{bytes_hex, parse_dop, to_json};
 use crate::project::Project;
-use crate::traverse::{field, req, SectionFile, VariantJob};
+use crate::traverse::{field, find_default_value, list, req, SectionFile, VariantJob};
 
 /// Semantics carried to the runtime: fault clearing, plus the programming
 /// sequence — session control, security access, upload/download management,
@@ -35,16 +35,11 @@ const WANTED_SEMANTICS: &[&str] = &[
 /// `DiagnServi_TransData` and `DiagnServi_RequeTransExit` are untagged, so the
 /// semantic filter alone would drop the two services that actually move the
 /// data. Their functional class is what groups them with `RequeDownl`.
-///
 const WANTED_FUNCTIONAL_CLASSES: &[&str] = &["FunctClass_UploaDownlManag"];
 
-/// Services carried by name whatever their semantic or functional class.
-///
-/// The flash's bus quieting and its closing reset. Their semantic `FUNCTION`
-/// and class `FunctClass_DiagnAndCommuManag` are both too broad to allowlist,
-/// and the class also holds `DiagnServi_CommuContr` / `DiagnServi_LinkContr`,
-/// whose 7-bit TABLE-KEY sub-function the DOP parser rejects — one warning per
-/// base variant for two services nothing uses.
+/// Carried by name: the flash's bus-quieting pair, DTC-setting control and the
+/// closing reset. Their semantic/class is too broad to allowlist (it would also
+/// pull in services whose 7-bit TABLE-KEY sub-function `parse_dop` rejects).
 const WANTED_NAMES: &[&str] = &[
     "DiagnServi_ContrDTCSetti",
     "DiagnServi_CommuContrEnablRxAndDisabTxNormaCommuMessa",
@@ -57,7 +52,7 @@ const WANTED_NAMES: &[&str] = &[
 /// `protocol` is the extra layer-data stack `parse_dop` resolves against.
 pub fn extract_variant(
     project: &Project,
-    protocol: &[Value],
+    layers: &[&Value],
     job: &VariantJob,
 ) -> Result<Option<SectionFile>> {
     if !job.is_base {
@@ -65,11 +60,10 @@ pub fn extract_variant(
     }
     let bv_name = &job.bv_name;
     let layer = &job.base_layer;
-    let layers = job.layers(protocol);
 
     let mut services = Vec::new();
     for resolved in resolve_services(project, layer, &job.bv_pool_id) {
-        match build_service(project, &layers, &resolved) {
+        match build_service(project, layers, &resolved) {
             Ok(Some(service)) => services.push(service),
             Ok(None) => {}
             Err(e) => tracing::warn!("{bv_name}: service {}: {e}", resolved.short_name),
@@ -82,16 +76,14 @@ pub fn extract_variant(
     // group first: the group id is the request's tail, so `14FFFFFF` sorts
     // ahead of `14FFFF33`. Consumers take the first entry of a semantic as its
     // default.
-    services.sort_by(|a, b| {
-        let key = |s: &J| {
-            (
-                s["semantic"].as_str().unwrap_or("").to_string(),
-                s["addressing"].as_str() == Some("Functional"),
-                std::cmp::Reverse(s["request_bytes"].as_str().unwrap_or("").to_string()),
-                s["short_name"].as_str().unwrap_or("").to_string(),
-            )
-        };
-        key(a).cmp(&key(b))
+    services.sort_by_cached_key(|s| {
+        let text = |k: &str| s.get(k).and_then(J::as_str).unwrap_or("").to_string();
+        (
+            text("semantic"),
+            s.get("addressing").and_then(J::as_str) == Some("Functional"),
+            std::cmp::Reverse(text("request_bytes")),
+            text("short_name"),
+        )
     });
     Ok(Some(SectionFile {
         name: format!("SVC_{bv_name}"),
@@ -107,7 +99,7 @@ pub fn extract_variant(
 /// outside both [`WANTED_SEMANTICS`] and [`WANTED_FUNCTIONAL_CLASSES`].
 fn build_service(
     project: &Project,
-    layers: &[Value],
+    layers: &[&Value],
     resolved: &ResolvedService,
 ) -> Result<Option<J>> {
     let service = project.load_object_by_reference(&resolved.reference)?;
@@ -127,32 +119,29 @@ fn build_service(
     }
 
     let request = project.load_object_by_reference(req(diag_com, "request_ref")?)?;
-    let mut parameters = Vec::new();
-    for param in field(&request, "request_parameters")
-        .and_then(Value::as_list)
-        .unwrap_or(&[])
-    {
-        parameters.push(parse_dop(project, layers, param)?);
-    }
+    let parameters = list(&request, "request_parameters")
+        .iter()
+        .map(|param| parse_dop(project, layers, param))
+        .collect::<Result<Vec<_>>>()?;
     let byte_size = encoded_len(&parameters);
     let request_bytes = encode_constant(&parameters, byte_size);
     let pos_response = pos_response(project, layers, diag_com)?;
 
     Ok(Some(json!({
         "short_name": resolved.short_name,
-        "long_name": field(diag_com, "long_name").map(to_j).unwrap_or(J::Null),
-        "long_name_id": field(diag_com, "long_name_id").map(to_j).unwrap_or(J::Null),
+        "long_name": field(diag_com, "long_name").map(to_json).unwrap_or(J::Null),
+        "long_name_id": field(diag_com, "long_name_id").map(to_json).unwrap_or(J::Null),
         "semantic": semantic,
         "addressing": addressing(&service),
         "source_layer": resolved.source_layer,
         "request": json!({
-            "long_name": field(&request, "long_name").map(to_j).unwrap_or(J::Null),
+            "long_name": field(&request, "long_name").map(to_json).unwrap_or(J::Null),
             "description": J::Null,
             "byte_size": byte_size,
             "parameters": parameters,
         }),
         "pos_response": pos_response,
-        "request_bytes": request_bytes.map(hex),
+        "request_bytes": request_bytes.as_deref().map(bytes_hex),
     })))
 }
 
@@ -161,7 +150,7 @@ fn build_service(
 ///
 /// A response that fails to parse is dropped with a warning rather than
 /// failing the service, which would take the request side with it.
-fn pos_response(project: &Project, layers: &[Value], diag_com: &Value) -> Result<J> {
+fn pos_response(project: &Project, layers: &[&Value], diag_com: &Value) -> Result<J> {
     let Some(entry) = field(diag_com, "positive_response_ref_collection")
         .and_then(Value::as_list)
         .and_then(|list| list.first())
@@ -170,10 +159,7 @@ fn pos_response(project: &Project, layers: &[Value], diag_com: &Value) -> Result
     };
     let response = project.load_object_by_reference(req(entry, "reference")?)?;
     let mut parameters = Vec::new();
-    for param in field(&response, "response_parameters")
-        .and_then(Value::as_list)
-        .unwrap_or(&[])
-    {
+    for param in list(&response, "response_parameters") {
         match parse_dop(project, layers, param) {
             Ok(p) => parameters.push(p),
             Err(e) => {
@@ -186,7 +172,7 @@ fn pos_response(project: &Project, layers: &[Value], diag_com: &Value) -> Result
         }
     }
     Ok(json!({
-        "long_name": field(&response, "long_name").map(to_j).unwrap_or(J::Null),
+        "long_name": field(&response, "long_name").map(to_json).unwrap_or(J::Null),
         "description": J::Null,
         "byte_size": encoded_len(&parameters),
         "parameters": parameters,
@@ -196,9 +182,7 @@ fn pos_response(project: &Project, layers: &[Value], diag_com: &Value) -> Result
 /// Whether the service belongs to a functional class carried regardless of
 /// semantic.
 fn in_wanted_functional_class(diag_com: &Value) -> bool {
-    field(diag_com, "functional_class_ref_collection")
-        .and_then(Value::as_list)
-        .unwrap_or(&[])
+    list(diag_com, "functional_class_ref_collection")
         .iter()
         .filter_map(|entry| field(entry, "name").and_then(Value::as_str))
         .any(|name| WANTED_FUNCTIONAL_CLASSES.contains(&name))
@@ -206,26 +190,7 @@ fn in_wanted_functional_class(diag_com: &Value) -> bool {
 
 /// `CP_RequestAddrMode`; omitted by MCD for the physical default.
 fn addressing(service: &Value) -> &'static str {
-    fn walk(v: &Value) -> Option<&str> {
-        match v {
-            Value::Obj(obj) => {
-                if obj.get("short_name").and_then(Value::as_str) == Some("CP_RequestAddrMode") {
-                    if let Some(mode) = obj
-                        .get("default_mcd_value")
-                        .and_then(Value::as_obj)
-                        .and_then(|m| m.get("value"))
-                        .and_then(Value::as_str)
-                    {
-                        return Some(mode);
-                    }
-                }
-                obj.iter().find_map(|(_, child)| walk(child))
-            }
-            Value::List(list) => list.iter().find_map(walk),
-            _ => None,
-        }
-    }
-    match walk(service) {
+    match find_default_value(service, "short_name", "CP_RequestAddrMode", Value::as_str) {
         Some(m) if m.eq_ignore_ascii_case("functional") => "Functional",
         _ => "Physical",
     }
@@ -267,7 +232,7 @@ fn encode_constant(parameters: &[J], byte_size: u32) -> Option<Vec<u8>> {
             _ => return None,
         };
         if bits + bit_position > 64 {
-            return None;
+            return None; // u64 packing window
         }
         let mask = if bits == 64 {
             u64::MAX
@@ -316,12 +281,4 @@ fn as_coded(v: &J) -> Option<u64> {
 /// Unwrap a `{ data_type, value }` MCD value.
 fn scalar(wrapper: &J) -> Option<&J> {
     wrapper.get("value")
-}
-
-fn hex(bytes: Vec<u8>) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect()
-}
-
-fn to_j(v: &Value) -> J {
-    crate::parse_dop::to_json(v)
 }

@@ -1,6 +1,6 @@
-//! Phase 2 validation — parse every object in every pool of every platform
-//! and confirm each one parses without error and consumes its whole stream
-//! (leaving exactly the 3-byte trailer). Heavy, so `#[ignore]`d:
+//! Parse every object in every pool of every platform, checking each consumes
+//! its whole stream (leaving exactly the 3-byte sentinel). Heavy, so
+//! `#[ignore]`d:
 //!
 //! ```text
 //! cargo test -p mcd-objects --release --test parse -- --ignored --nocapture

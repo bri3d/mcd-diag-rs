@@ -11,40 +11,42 @@ fn bad(enum_name: &'static str, value: u32) -> ObjError {
     ObjError::BadEnum { enum_name, value }
 }
 
-/// `location_types` — used by `MCD_ACCESS_KEY`.
-pub fn location_type(value: u32) -> Result<&'static str> {
-    Ok(match value {
-        0x0101 => "ECU_BASE_VARIANT",
-        0x0102 => "ECU_VARIANT",
-        0x0103 => "FUNCTIONAL_GROUP",
-        0x0104 => "MULTIPLE_ECU_JOB",
-        0x0105 => "PROTOCOL",
-        _ => return Err(bad("location_type", value)),
-    })
+/// A `u32 → &'static str` decoder over a literal table.
+macro_rules! enum_decoder {
+    ($(#[$meta:meta])* $name:ident, $enum_name:literal, { $($value:literal => $token:literal,)+ }) => {
+        $(#[$meta])*
+        pub fn $name(value: u32) -> Result<&'static str> {
+            match value {
+                $($value => Ok($token),)+
+                _ => Err(bad($enum_name, value)),
+            }
+        }
+    };
 }
 
-pub fn mcd_location_type(value: u32) -> Result<&'static str> {
-    Ok(match value {
+/// `location_types` — used by `MCD_ACCESS_KEY`: [`mcd_location_type`] without
+/// the `e` prefix.
+pub fn location_type(value: u32) -> Result<&'static str> {
+    mcd_location_type(value)
+        .map(|t| &t[1..])
+        .map_err(|_| bad("location_type", value))
+}
+
+enum_decoder!(mcd_location_type, "MCDLocationType", {
         0x0101 => "eECU_BASE_VARIANT",
         0x0102 => "eECU_VARIANT",
         0x0103 => "eFUNCTIONAL_GROUP",
         0x0104 => "eMULTIPLE_ECU_JOB",
         0x0105 => "ePROTOCOL",
-        _ => return Err(bad("MCDLocationType", value)),
-    })
-}
+});
 
-pub fn mcd_gateway_mode(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(mcd_gateway_mode, "MCDGatewayMode", {
         0x6E01 => "eTRANSPARENT_GATEWAY",
         0x6E02 => "eVISIBLE_GATEWAY",
         0x6E03 => "eNO_GATEWAY",
-        _ => return Err(bad("MCDGatewayMode", value)),
-    })
-}
+});
 
-pub fn mcd_parameter_type(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(mcd_parameter_type, "MCDParameterType", {
         0x7001 => "eVALUE",
         0x7002 => "eRESERVED",
         0x7003 => "eCODED_CONST",
@@ -58,12 +60,9 @@ pub fn mcd_parameter_type(value: u32) -> Result<&'static str> {
         0x7011 => "eTABLE_ENTRY",
         0x7012 => "eGENERATED",
         0x7013 => "eNRC_CONST",
-        _ => return Err(bad("MCDParameterType", value)),
-    })
-}
+});
 
-/// `get_MCDConnectorPinType` — the source routine only *validates* the value
-/// and (because of a missing `return`) always yields `None`. Replicated here.
+/// Validates only — the original never stored the value, so neither do we.
 pub fn validate_connector_pin_type(value: u32) -> Result<()> {
     match value {
         0x7400..=0x7408 => Ok(()),
@@ -71,83 +70,58 @@ pub fn validate_connector_pin_type(value: u32) -> Result<()> {
     }
 }
 
-pub fn mcd_limit_type(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(mcd_limit_type, "MCDLimitType", {
         0x6D01 => "eLIMIT_OPEN",
         0x6D02 => "eLIMIT_CLOSED",
         0x6D03 => "eLIMIT_INFINITE",
-        _ => return Err(bad("MCDLimitType", value)),
-    })
-}
+});
 
-pub fn mcd_range_info(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(mcd_range_info, "MCDRangeInfo", {
         0x0602 => "eVALUE_VALID",
         0x0603 => "eVALUE_NOT_DEFINED",
         0x0604 => "eVALUE_NOT_AVAILABLE",
         0x0605 => "eVALUE_NOT_VALID",
         0x0606 => "eVALUE_NOT_INITIALIZED",
         0x0607 => "eVALUE_CODED_TO_PHYSICAL_FAILED",
-        _ => return Err(bad("MCDRangeInfo", value)),
-    })
-}
+});
 
-pub fn mcd_repetition_mode(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(mcd_repetition_mode, "MCDRepetitionMode", {
         0x6601 => "eSINGLE",
         0x6602 => "eREPEATED",
-        _ => return Err(bad("MCDRepetitionMode", value)),
-    })
-}
+});
 
-pub fn mcd_addressing_mode(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(mcd_addressing_mode, "MCDAddressingMode", {
         0x6001 => "eUNDEFINED",
         0x6002 => "ePHYSICAL",
         0x6003 => "eFUNCTIONAL",
         0x6004 => "eFUNCTIONAL_OR_PHYSICAL",
-        _ => return Err(bad("MCDAddressingMode", value)),
-    })
-}
+});
 
-pub fn mcd_runtime_mode(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(mcd_runtime_mode, "MCDRuntimeMode", {
         0x6901 => "eNONCYCLIC",
         0x6902 => "eCYCLIC",
-        _ => return Err(bad("MCDRuntimeMode", value)),
-    })
-}
+});
 
-pub fn mcd_transmission_mode(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(mcd_transmission_mode, "MCDTransmissionMode", {
         0x6A01 => "eNO_TRANSMISSION",
         0x6A02 => "eRECEIVE",
         0x6A03 => "eSEND",
         0x6A04 => "eSEND_AND_RECEIVE",
         0x6A05 => "eSEND_OR_RECEIVE",
-        _ => return Err(bad("MCDTransmissionMode", value)),
-    })
-}
+});
 
-pub fn mcd_unit_group_category(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(mcd_unit_group_category, "MCDUnitGroupCategory", {
         0x0F00 => "eCOUNTRY",
         0x0F01 => "eEQUIVALENT_UNITS",
-        _ => return Err(bad("MCDUnitGroupCategory", value)),
-    })
-}
+});
 
-pub fn mcd_response_type(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(mcd_response_type, "MCDResponseType", {
         0x6F01 => "ePOSITIVE_RESPONSE",
         0x6F02 => "eLOCAL_NEG_RESPONSE",
         0x6F03 => "eGLOBAL_NEG_RESPONSE",
-        _ => return Err(bad("MCDResponseType", value)),
-    })
-}
+});
 
-pub fn edb_compu_category(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(edb_compu_category, "EDbCompuCategory", {
         0 => "eIDENTICAL",
         1 => "eLINEAR",
         2 => "eSCALE_LINEAR",
@@ -156,31 +130,22 @@ pub fn edb_compu_category(value: u32) -> Result<&'static str> {
         5 => "eTAB_INTP",
         6 => "eRAT_FUNC",
         7 => "eSCALE_RAT_FUNC",
-        _ => return Err(bad("EDbCompuCategory", value)),
-    })
-}
+});
 
-pub fn edb_diag_coded_type(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(edb_diag_coded_type, "EDbDiagCodedType", {
         0 => "eLEADING_LENGTH_INFO_TYPE",
         1 => "eMIN_MAX_LENGTH_TYPE",
         2 => "eSTANDARD_LENGTH_TYPE",
         3 => "ePARAM_LENGTH_INFO_TYPE",
-        _ => return Err(bad("EDbDiagCodedType", value)),
-    })
-}
+});
 
-pub fn edb_termination(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(edb_termination, "EDbTermination", {
         0 => "eENDOFPDU",
         1 => "eZERO",
         2 => "eHEX_FF",
-        _ => return Err(bad("EDbTermination", value)),
-    })
-}
+});
 
-pub fn edb_encoding(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(edb_encoding, "EDbEncoding", {
         0 => "eBCD_P",
         1 => "eBCD_UP",
         2 => "e1C",
@@ -193,12 +158,9 @@ pub fn edb_encoding(value: u32) -> Result<&'static str> {
         9 => "eISO_8859_2",
         10 => "eWINDOWS_1252",
         11 => "eNONE",
-        _ => return Err(bad("EDbEncoding", value)),
-    })
-}
+});
 
-pub fn mcd_data_type(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(mcd_data_type, "MCDDataType", {
         0x0001 => "eA_ASCIISTRING",
         0x0002 => "eA_BITFIELD",
         0x0003 => "eA_BYTEFIELD",
@@ -229,12 +191,9 @@ pub fn mcd_data_type(value: u32) -> Result<&'static str> {
         0x001C => "eSTRUCT_FIELD",
         0x001D => "eA_UTF8STRING",
         0x00FF => "eNO_TYPE",
-        _ => return Err(bad("MCDDataType", value)),
-    })
-}
+});
 
-pub fn edb_data_type(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(edb_data_type, "EDbDataType", {
         0 => "eDB_INT32",
         1 => "eDB_UINT32",
         2 => "eDB_FLOAT32",
@@ -244,9 +203,7 @@ pub fn edb_data_type(value: u32) -> Result<&'static str> {
         6 => "eDB_UNICODE2STRING",
         7 => "eDB_BYTEFIELD",
         8 => "eDB_BITFIELD",
-        _ => return Err(bad("EDbDataType", value)),
-    })
-}
+});
 
 /// `get_mcd_value_data_type_enum` — values > 18 are "no type"; 9/13/15-18 are
 /// invalid; the rest map through `MCDDataType`.
@@ -260,6 +217,7 @@ pub fn mcd_value_data_type(value: u32) -> Result<&'static str> {
     mcd_data_type(value)
 }
 
+/// EDb data-type index → MCDDataType code.
 pub fn map_edb_data_type_to_mcd_data_type(edb: u32) -> Result<u32> {
     Ok(match edb & 0xFF {
         0 => 7,
@@ -275,6 +233,7 @@ pub fn map_edb_data_type_to_mcd_data_type(edb: u32) -> Result<u32> {
     })
 }
 
+/// EDb physical-type index → EDb data-type index.
 pub fn map_edb_physical_data_type_to_edb_data_type(edb: u32) -> Result<u32> {
     Ok(match edb & 0xFF {
         0 => 0,
@@ -287,6 +246,7 @@ pub fn map_edb_physical_data_type_to_edb_data_type(edb: u32) -> Result<u32> {
     })
 }
 
+/// EDb physical-type index → MCDDataType code.
 pub fn map_edb_physical_data_type_to_mcd_data_type(edb: u32) -> Result<u32> {
     Ok(match edb & 0xFF {
         0 => 7,
@@ -299,10 +259,10 @@ pub fn map_edb_physical_data_type_to_mcd_data_type(edb: u32) -> Result<u32> {
     })
 }
 
-/// `get_MCDObjectType` — the type-code space embedded inside a
-/// `DbDiagComObjectReference` (distinct from the `object_types` stream tags).
-pub fn mcd_object_type(value: u32) -> Result<&'static str> {
-    Ok(match value {
+enum_decoder!(
+    /// `get_MCDObjectType` — the type-code space embedded inside a
+    /// `DbDiagComObjectReference` (distinct from the `object_types` stream tags).
+    mcd_object_type, "MCDObjectType", {
         0x04CA => "eMCDACCESSKEY",
         0x04CB => "eMCDACCESSKEYS",
         0x0DAC => "eMCDAUDIENCE",
@@ -553,6 +513,4 @@ pub fn mcd_object_type(value: u32) -> Result<&'static str> {
         0x04B6 => "eMCDVARIANTIDENTIFICATIONANDSELECTION",
         0x042A => "eMCDVERSION",
         0x0DA7 => "eMCDWRITEDIAGCOMPRIMITIVES",
-        _ => return Err(bad("MCDObjectType", value)),
-    })
-}
+});

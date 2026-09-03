@@ -1,5 +1,5 @@
-//! Native reader for the PBL (Peter Graf's "Program Base Library") `.key`
-//! index format — a pure-Rust replacement for the `pblKf*` FFI.
+//! Reader for the PBL (Peter Graf's "Program Base Library") `.key` index
+//! format.
 //!
 //! # On-disk format
 //!
@@ -29,14 +29,6 @@
 //!
 //! The very first leaf carries a synthetic `keylen == 0` record holding the
 //! string `"1.00 Peter's B Tree"` — PBL's format marker, skipped here.
-//!
-//! # Traversal
-//!
-//! Leaves are chained left-to-right by `nblock`. [`KeyFile::open`] descends
-//! from the root to the leftmost leaf (following each node's first item) and
-//! then walks the `nblock` chain, materialising every `hash -> Locator`
-//! record. Parsing touches only the mapped file bytes — no global state, no
-//! locking, fully reentrant.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -177,10 +169,8 @@ impl<'a> Parser<'a> {
             return Err(self.bad("index tree has no leaf — cycle or bad root"));
         }
 
-        // Walk the leaf chain. Leaves are linked left-to-right by `nblock`;
-        // the chain's only non-leaf member is the trailing `0xFF` data block,
-        // which a single-leaf tree points at — empty blocks are skipped, like
-        // `pblKfGetRel` does. The bound also guards against an `nblock` cycle.
+        // Follow `nblock`. Skip empty blocks (a lone leaf links to the empty
+        // 0xFF data block); the loop bound catches cycles.
         let mut records = HashMap::new();
         for _ in 0..self.block_count {
             if node.nentries != 0 {
@@ -207,8 +197,7 @@ impl<'a> Parser<'a> {
         }
         let off = self.item_start(block, 0)?;
         // Index item: [keylen:u8] [keycommon:u8] [child-block: varint] [...].
-        let (child, _) = self
-            .varint(&block.data[off + 2..])
+        let (child, _) = varint(&block.data[off + 2..])
             .ok_or_else(|| self.bad("truncated child pointer in index node"))?;
         Ok(child)
     }
@@ -227,8 +216,7 @@ impl<'a> Parser<'a> {
             if keycommon > prev_key.len() {
                 return Err(self.bad("item keycommon exceeds previous key length"));
             }
-            let (datalen, varlen) = self
-                .varint(&d[off + 2..])
+            let (datalen, varlen) = varint(&d[off + 2..])
                 .ok_or_else(|| self.bad("truncated record length in leaf item"))?;
 
             // [keylen] [keycommon] [varint] [key-suffix] [data]
@@ -271,74 +259,62 @@ impl<'a> Parser<'a> {
         }
         Ok(off)
     }
+}
 
-    /// Decode a PBL variable-length integer. The high bits of the first byte
-    /// give the encoded width (1–5 bytes); the value is big-endian. Returns
-    /// `(value, encoded_len)`, or `None` if `buf` is too short.
-    fn varint(&self, buf: &[u8]) -> Option<(u32, usize)> {
-        let b0 = *buf.first()?;
-        let (len, value) = if b0 & 0x80 == 0 {
-            (1, u32::from(b0))
-        } else if b0 & 0x40 == 0 {
-            (2, (u32::from(b0 & 0x3f) << 8) | u32::from(*buf.get(1)?))
-        } else if b0 & 0x20 == 0 {
-            (
-                3,
-                (u32::from(b0 & 0x1f) << 16)
-                    | (u32::from(*buf.get(1)?) << 8)
-                    | u32::from(*buf.get(2)?),
-            )
-        } else if b0 & 0x10 == 0 {
-            (
-                4,
-                (u32::from(b0 & 0x0f) << 24)
-                    | (u32::from(*buf.get(1)?) << 16)
-                    | (u32::from(*buf.get(2)?) << 8)
-                    | u32::from(*buf.get(3)?),
-            )
-        } else {
-            (
-                5,
-                u32::from_be_bytes([*buf.get(1)?, *buf.get(2)?, *buf.get(3)?, *buf.get(4)?]),
-            )
-        };
-        Some((value, len))
-    }
+/// Decode a PBL variable-length integer. The high bits of the first byte
+/// give the encoded width (1–5 bytes); the value is big-endian. Returns
+/// `(value, encoded_len)`, or `None` if `buf` is too short.
+fn varint(buf: &[u8]) -> Option<(u32, usize)> {
+    let b0 = *buf.first()?;
+    let (len, value) = if b0 & 0x80 == 0 {
+        (1, u32::from(b0))
+    } else if b0 & 0x40 == 0 {
+        (2, (u32::from(b0 & 0x3f) << 8) | u32::from(*buf.get(1)?))
+    } else if b0 & 0x20 == 0 {
+        (
+            3,
+            (u32::from(b0 & 0x1f) << 16) | (u32::from(*buf.get(1)?) << 8) | u32::from(*buf.get(2)?),
+        )
+    } else if b0 & 0x10 == 0 {
+        (
+            4,
+            (u32::from(b0 & 0x0f) << 24)
+                | (u32::from(*buf.get(1)?) << 16)
+                | (u32::from(*buf.get(2)?) << 8)
+                | u32::from(*buf.get(3)?),
+        )
+    } else {
+        (
+            5,
+            u32::from_be_bytes([*buf.get(1)?, *buf.get(2)?, *buf.get(3)?, *buf.get(4)?]),
+        )
+    };
+    Some((value, len))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-
-    fn p() -> Parser<'static> {
-        Parser {
-            path: Path::new("x"),
-            bytes: &[],
-            block_count: 0,
-        }
-    }
 
     #[test]
     fn varint_widths() {
-        let p = p();
         // 1-byte: high bit clear.
-        assert_eq!(p.varint(&[0x14]), Some((20, 1)));
-        assert_eq!(p.varint(&[0x7f]), Some((0x7f, 1)));
+        assert_eq!(varint(&[0x14]), Some((20, 1)));
+        assert_eq!(varint(&[0x7f]), Some((0x7f, 1)));
         // 2-byte: 0b10xx_xxxx.
-        assert_eq!(p.varint(&[0x80, 0x00]), Some((0, 2)));
-        assert_eq!(p.varint(&[0xbf, 0xff]), Some((0x3fff, 2)));
+        assert_eq!(varint(&[0x80, 0x00]), Some((0, 2)));
+        assert_eq!(varint(&[0xbf, 0xff]), Some((0x3fff, 2)));
         // 3- and 4-byte forms.
-        assert_eq!(p.varint(&[0xc1, 0x02, 0x03]), Some((0x010203, 3)));
-        assert_eq!(p.varint(&[0xe1, 0x02, 0x03, 0x04]), Some((0x01020304, 4)));
+        assert_eq!(varint(&[0xc1, 0x02, 0x03]), Some((0x010203, 3)));
+        assert_eq!(varint(&[0xe1, 0x02, 0x03, 0x04]), Some((0x01020304, 4)));
         // 5-byte: full big-endian u32 follows.
         assert_eq!(
-            p.varint(&[0xf0, 0xde, 0xad, 0xbe, 0xef]),
+            varint(&[0xf0, 0xde, 0xad, 0xbe, 0xef]),
             Some((0xdead_beef, 5))
         );
         // Truncated input.
-        assert_eq!(p.varint(&[]), None);
-        assert_eq!(p.varint(&[0x80]), None);
-        assert_eq!(p.varint(&[0xf0, 0x01]), None);
+        assert_eq!(varint(&[]), None);
+        assert_eq!(varint(&[0x80]), None);
+        assert_eq!(varint(&[0xf0, 0x01]), None);
     }
 }

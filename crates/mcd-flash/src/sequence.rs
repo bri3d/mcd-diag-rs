@@ -8,7 +8,7 @@
 //! record — so nothing here is per-module knowledge.
 
 use mcd_db::encode::hex_bytes;
-use mcd_schema::{Addressing, DiagService, Dop, ServicesFile, Structure};
+use mcd_schema::{Addressing, DiagService, Dop, Parameter, ServicesFile, Structure};
 
 use crate::error::FlashError;
 use crate::exec::ExecOptions;
@@ -168,9 +168,8 @@ impl<'a> ServiceCatalog<'a> {
         })
     }
 
-    /// The OBD-II emissions clear, if this module carries one — emissions ECUs
-    /// do, a body module does not. ODIS hardcodes the byte instead; from the
-    /// catalog, a module without one is simply never sent it.
+    /// The catalog's OBD `$04` clear, if this module declares one (body
+    /// modules do not).
     pub fn emission_dtc_clear(&self) -> Option<&'a DiagService> {
         self.file
             .services
@@ -190,14 +189,12 @@ impl<'a> ServiceCatalog<'a> {
     /// bytes when the data has no response structure to decode against.
     pub fn preconditions(&self, response: &[u8]) -> std::result::Result<Vec<Precondition>, String> {
         let structure = self
-            .precondition_list_dop()
+            .precondition_response()
             .ok_or_else(|| hex_bytes(response))?;
         // The list parameter is a marker row at its own path; the entries are
         // the rows nested below it.
-        let list = structure
-            .parameters
-            .iter()
-            .find(|p| p.short_name.as_deref() == Some(param::PRECONDITION_LIST))
+        let list = self
+            .precondition_list_param()
             .and_then(|p| p.display_name())
             .ok_or_else(|| hex_bytes(response))?;
         Ok(mcd_db::codec::decode_structure_into(structure, response)
@@ -220,14 +217,7 @@ impl<'a> ServiceCatalog<'a> {
     /// `name`. Decoded names come back translated and cannot be compared to a
     /// database name; the code can.
     pub fn precondition_code(&self, name: &str) -> Option<i64> {
-        let list = self
-            .precondition_list_dop()?
-            .parameters
-            .iter()
-            .find(|p| p.short_name.as_deref() == Some(param::PRECONDITION_LIST))?
-            .dop
-            .as_ref()?;
-        let Dop::EndOfPdu { structure, .. } = list else {
+        let Dop::EndOfPdu { structure, .. } = self.precondition_list_param()?.dop.as_ref()? else {
             return None;
         };
         let Dop::Leaf(leaf) = structure.parameters.first()?.dop.as_ref()? else {
@@ -241,11 +231,19 @@ impl<'a> ServiceCatalog<'a> {
     }
 
     /// The `checkProgrammingPreconditions` positive-response structure.
-    fn precondition_list_dop(&self) -> Option<&'a Structure> {
+    fn precondition_response(&self) -> Option<&'a Structure> {
         self.check_programming_preconditions()
             .ok()?
             .pos_response
             .as_ref()
+    }
+
+    /// `Param_ProgrPrecoList` in that response.
+    fn precondition_list_param(&self) -> Option<&'a Parameter> {
+        self.precondition_response()?
+            .parameters
+            .iter()
+            .find(|p| p.short_name.as_deref() == Some(param::PRECONDITION_LIST))
     }
 
     pub fn erase_memory(&self) -> Result<&'a DiagService> {
@@ -283,12 +281,8 @@ impl<'a> ServiceCatalog<'a> {
     }
 }
 
-/// Whether `services` describes an ECU that can be programmed at all — the
-/// four services every plan needs, whatever its blocks look like.
-///
-/// A GUI uses it to decide whether to offer a flash screen for the connected
-/// module, before any container has been picked. It is deliberately coarse:
-/// [`missing_programming_services`] is the per-plan check.
+/// Coarse gate for offering a flash screen: the four services every plan
+/// needs. [`missing_programming_services`] is the per-plan check.
 pub fn supports_programming(services: &ServicesFile) -> bool {
     let catalog = ServiceCatalog::new(services);
     catalog.programming_session().is_ok()
@@ -297,12 +291,8 @@ pub fn supports_programming(services: &ServicesFile) -> bool {
         && catalog.request_transfer_exit().is_ok()
 }
 
-/// The services [`crate::flash`] will need for `plan` under `options` that
-/// this ECU's catalog cannot supply, described one per entry.
-///
-/// Empty means the sequence can be encoded end to end. A caller checks this
-/// up front so a missing service refuses the flash before the first request
-/// rather than part-way through the block transfers.
+/// Services `plan` under `options` needs that this catalog lacks, one line
+/// each. Empty = fully encodable.
 pub fn missing_programming_services(
     plan: &FlashPlan,
     services: &ServicesFile,
@@ -338,8 +328,7 @@ pub fn missing_programming_services(
     if plan.steps.iter().any(|s| !s.check_record.is_empty()) {
         need(catalog.check_memory());
     }
-    // Blocking, not optional: VW ECUs refuse eraseMemory until the fingerprint
-    // is written.
+    // Blocking — see `FlashError::FingerprintRefused`.
     if !options.fingerprint.is_empty() {
         need(catalog.write_data_by_identifier());
     }
@@ -435,16 +424,6 @@ impl<'a> Sequence<'a> {
 
     pub fn check_programming_preconditions(&self) -> Result<Vec<u8>> {
         RequestBuilder::new(self.catalog.check_programming_preconditions()?).build()
-    }
-
-    /// See [`ServiceCatalog::preconditions`].
-    pub fn preconditions(&self, response: &[u8]) -> std::result::Result<Vec<Precondition>, String> {
-        self.catalog.preconditions(response)
-    }
-
-    /// See [`ServiceCatalog::precondition_code`].
-    pub fn precondition_code(&self, name: &str) -> Option<i64> {
-        self.catalog.precondition_code(name)
     }
 
     /// `ControlDTCSetting`, with the suppress-positive-response bit set:
@@ -569,14 +548,5 @@ impl<'a> Sequence<'a> {
             .set(param::CHECK, step.check_record.clone())
             .build()
             .map(Some)
-    }
-}
-
-/// [`hex_bytes`], truncated: a `TransferData` request carries kilobytes.
-pub(crate) fn hex_preview(bytes: &[u8]) -> String {
-    const HEAD: usize = 12;
-    match bytes.len() {
-        n if n <= HEAD => hex_bytes(bytes),
-        n => format!("{} … {n} bytes", hex_bytes(&bytes[..HEAD])),
     }
 }

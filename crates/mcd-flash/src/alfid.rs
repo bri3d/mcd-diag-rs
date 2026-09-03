@@ -13,6 +13,7 @@
 //! At VW80126 2.0.0 and above the array is two bytes and checkMemory takes an
 //! opaque record with no address or length, so its formats are zero.
 
+use crate::be;
 use crate::error::FlashError;
 use crate::version::SpecVersion;
 
@@ -39,25 +40,11 @@ impl FormatId {
     }
 
     pub fn encode_address(self, value: u64) -> Vec<u8> {
-        encode_be(value, self.address_bytes)
+        be::encode(value, self.address_bytes as usize)
     }
 
     pub fn encode_length(self, value: u64) -> Vec<u8> {
-        encode_be(value, self.length_bytes)
-    }
-}
-
-/// Truncating big-endian encode to exactly `width` bytes. Width zero yields an
-/// empty slice — eraseMemory carries no length.
-fn encode_be(value: u64, width: u8) -> Vec<u8> {
-    let width = width as usize;
-    let full = value.to_be_bytes();
-    if width >= full.len() {
-        let mut out = vec![0u8; width - full.len()];
-        out.extend_from_slice(&full);
-        out
-    } else {
-        full[full.len() - width..].to_vec()
+        be::encode(value, self.length_bytes as usize)
     }
 }
 
@@ -114,12 +101,6 @@ impl Alfids {
             effective_version,
         })
     }
-
-    /// Whether checkMemory takes the opaque record rather than the addressed
-    /// form.
-    pub fn check_memory_is_v20(&self) -> bool {
-        self.effective_version >= SpecVersion::V2_0_0
-    }
 }
 
 #[cfg(test)]
@@ -141,7 +122,6 @@ mod tests {
         assert_eq!(a.download, FormatId::from_byte(0x41));
         assert_eq!(a.check, FormatId::from_byte(0x01));
         assert_eq!(a.effective_version, SpecVersion::V1_2_0);
-        assert!(!a.check_memory_is_v20());
 
         assert_eq!(a.erase.address_bytes, 1);
         assert_eq!(a.erase.length_bytes, 0);
@@ -153,7 +133,6 @@ mod tests {
     fn modern_two_byte_form_zeroes_check() {
         let a = Alfids::parse(&[0x01, 0x41], SpecVersion::V2_0_0).unwrap();
         assert_eq!(a.check, FormatId::default());
-        assert!(a.check_memory_is_v20());
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use mcd_objects::Value;
 
 use crate::project::Project;
-use crate::traverse::{field, LAYER_DATA};
+use crate::traverse::{field, list, LAYER_DATA};
 
 /// One service reachable from a layer.
 pub struct ResolvedService {
@@ -115,8 +115,4 @@ fn semantic_of(reference: &Value) -> Option<String> {
         .first()?
         .as_str()
         .map(str::to_string)
-}
-
-fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
-    field(v, key).and_then(Value::as_list).unwrap_or(&[])
 }

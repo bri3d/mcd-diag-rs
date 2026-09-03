@@ -11,14 +11,24 @@
 
 use std::collections::BTreeMap;
 
-use iced::widget::{button, checkbox, column, row, rule, scrollable, space, text, Column};
+use iced::widget::{button, checkbox, column, row, rule, space, text, Column};
 use iced::{Alignment, Element, Length, Task};
 
 use mcd_db::installation::{self, InstallationRow, LIST_DIDS};
 
 use crate::message::Message;
 use crate::state::{Catalog, State, Status};
-use crate::widgets::{filter_bar, hover_hint};
+use crate::widgets::{fill_scroll, filter_bar, hover_hint};
+
+/// `(installed, with faults, mismatched)` counts over the joined rows.
+fn tally(rows: &[InstallationRow]) -> (usize, usize, usize) {
+    let count = |f: fn(&InstallationRow) -> bool| rows.iter().filter(|r| f(r)).count();
+    (
+        count(|r| r.is_installed()),
+        count(|r| r.flag(installation::FAULTS) == Some(true)),
+        count(|r| r.mismatch().is_some()),
+    )
+}
 
 /// Columns of the joined table, left to right. `PRESENT` and `SPECIFIED` lead
 /// because their disagreement is the diagnosis.
@@ -42,7 +52,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
 
     let mut controls = row![
         read_btn,
-        checkbox(state.install_show_all)
+        checkbox(state.install.show_all)
             .label("Show all known nodes")
             .on_toggle(Message::InstallShowAllToggled)
             .size(15)
@@ -51,22 +61,8 @@ pub fn view(state: &State) -> Element<'_, Message> {
     .spacing(12)
     .align_y(Alignment::Center);
 
-    if !state.install_rows.is_empty() {
-        let installed = state
-            .install_rows
-            .iter()
-            .filter(|r| r.is_installed())
-            .count();
-        let faults = state
-            .install_rows
-            .iter()
-            .filter(|r| r.flag(installation::FAULTS) == Some(true))
-            .count();
-        let mismatched = state
-            .install_rows
-            .iter()
-            .filter(|r| r.mismatch().is_some())
-            .count();
+    if !state.install.rows.is_empty() {
+        let (installed, faults, mismatched) = tally(&state.install.rows);
         controls = controls.push(space::horizontal());
         controls = controls.push(
             text(format!(
@@ -76,7 +72,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
         );
     }
 
-    let body: Element<'_, Message> = if state.install_rows.is_empty() {
+    let body: Element<'_, Message> = if state.install.rows.is_empty() {
         text(format!(
             "(no read yet — the database describes {} nodes across {} table(s); click Read)",
             catalog.nodes.len(),
@@ -111,8 +107,8 @@ fn table_view(state: &State) -> Element<'_, Message> {
 
     let mut col = Column::new().spacing(2).push(header_row());
     let mut shown = 0usize;
-    for r in &state.install_rows {
-        if !state.install_show_all && !r.is_installed() {
+    for r in &state.install.rows {
+        if !state.install.show_all && !r.is_installed() {
             continue;
         }
         if !filter.is_empty() && !haystack(r).contains(&filter) {
@@ -123,7 +119,7 @@ fn table_view(state: &State) -> Element<'_, Message> {
     }
     if shown == 0 {
         col = col.push(
-            text(if state.install_show_all {
+            text(if state.install.show_all {
                 "(no node matches the filter)"
             } else {
                 "(no node is installed — tick \"Show all known nodes\" to see the rest)"
@@ -131,10 +127,7 @@ fn table_view(state: &State) -> Element<'_, Message> {
             .size(12),
         );
     }
-    scrollable(col)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    fill_scroll(col)
 }
 
 fn header_row<'a>() -> Element<'a, Message> {
@@ -151,12 +144,11 @@ fn header_row<'a>() -> Element<'a, Message> {
 }
 
 fn node_row<'a>(state: &'a State, r: &'a InstallationRow, busy: bool) -> Element<'a, Message> {
-    let name = r.name.clone().unwrap_or_else(|| "—".to_string());
     let mut out = row![
         text(format!("0x{:02X}", r.node))
             .size(12)
             .width(Length::Fixed(50.0)),
-        text(name)
+        text(r.name.as_deref().unwrap_or("—"))
             .size(12)
             .width(Length::Fixed(240.0))
             .wrapping(text::Wrapping::WordOrGlyph),
@@ -172,10 +164,8 @@ fn node_row<'a>(state: &'a State, r: &'a InstallationRow, busy: bool) -> Element
         out = out.push(text(cell).size(12).width(Length::Fixed(width)));
     }
 
-    // The base-variant cell doubles as the "connect to this module" action.
-    // Only offer it for a module actually present on the bus and known to the
-    // current platform's index — connecting to a coded-but-missing module
-    // would just time out.
+    // The base-variant cell is the "connect to this module" action; offered
+    // only for a module present on the bus and known to the index.
     let bv_cell: Element<'a, Message> = match r.base_variant.as_deref() {
         Some(bv) => {
             let selectable = !busy
@@ -203,8 +193,7 @@ fn node_row<'a>(state: &'a State, r: &'a InstallationRow, busy: bool) -> Element
     out = out.push(bv_cell);
 
     match r.mismatch() {
-        // A mismatch is the whole point of the view, so it is spelled out on
-        // the row rather than left to be inferred from two columns.
+        // Mismatches are spelled out on the row, not inferred from two columns.
         Some(note) => row![out, text(note).size(11)].spacing(8).into(),
         None => out.into(),
     }
@@ -231,8 +220,7 @@ fn haystack(r: &InstallationRow) -> String {
 // ─── Ops ────────────────────────────────────────────────────────────────────
 
 pub fn read_list(state: &mut State) -> Task<Message> {
-    let Some(handle) = state.session_handle.clone() else {
-        state.log("Installation list: not connected");
+    let Some(handle) = state.handle_or_log("Installation list") else {
         return Task::none();
     };
     // Ask only for the tables this ECU's database actually describes — a
@@ -253,9 +241,9 @@ pub fn handle_read(
     state: &mut State,
     result: Result<BTreeMap<u16, Vec<u8>>, String>,
 ) -> Task<Message> {
-    state.status = Status::Connected;
     match result {
         Ok(raw) => {
+            state.status = Status::Connected;
             state.log(format!(
                 "Installation list: {} of {} table(s) answered",
                 raw.len(),
@@ -263,18 +251,14 @@ pub fn handle_read(
                     .session
                     .installation
                     .as_ref()
-                    .map(|c| c.columns.len())
-                    .unwrap_or(0),
+                    .map_or(0, |c| c.columns.len()),
             ));
-            state.install_raw = raw;
+            state.install.raw = raw;
             state.rebuild_install_rows();
-            let installed = state
-                .install_rows
-                .iter()
-                .filter(|r| r.is_installed())
-                .count();
+            let (installed, _, _) = tally(&state.install.rows);
             let unresolved = state
-                .install_rows
+                .install
+                .rows
                 .iter()
                 .filter(|r| r.is_installed() && r.base_variant.is_none())
                 .count();

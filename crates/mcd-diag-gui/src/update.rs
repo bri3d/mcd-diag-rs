@@ -2,6 +2,7 @@
 //! either set a `State` field directly or delegate to a feature module in
 //! `tabs` (or `connect`).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::Task;
@@ -11,12 +12,40 @@ use mcd_db::index::McdIndex;
 use crate::connect;
 use crate::message::Message;
 use crate::security;
-use crate::state::{
-    default_base_variant, Catalog, LoginState, OutputTestRunState, RecordKind, RoutineRunState,
-    State, Status,
-};
+use crate::state::{LoginState, State, Status};
 use crate::tabs::{basic_settings, dids, dtcs, flash, installation, output_tests, records};
 use crate::transport;
+
+/// Open an `McdIndex` off the UI thread and deliver it as `IndexLoaded`.
+pub fn load_index<E: std::fmt::Display + Send + 'static>(
+    open: impl FnOnce() -> Result<McdIndex, E> + Send + 'static,
+) -> Task<Message> {
+    Task::future(async move {
+        let result = tokio::task::spawn_blocking(open)
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()))
+            .map(Arc::new);
+        Message::IndexLoaded(result)
+    })
+}
+
+/// Native file picker; `filters` are `(label, extensions)`, "All files" is
+/// appended. `wrap` turns the pick (or cancel) into the message.
+pub fn pick_file(
+    title: &'static str,
+    filters: &'static [(&'static str, &'static [&'static str])],
+    wrap: fn(Option<PathBuf>) -> Message,
+) -> Task<Message> {
+    Task::future(async move {
+        let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
+        for (label, extensions) in filters {
+            dialog = dialog.add_filter(*label, extensions);
+        }
+        let handle = dialog.add_filter("All files", &["*"]).pick_file().await;
+        wrap(handle.map(|h| h.path().to_path_buf()))
+    })
+}
 
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
@@ -35,34 +64,21 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::McdRootPicked(Some(path)) => {
             state.mcd_root_input = path.display().to_string();
             state.log(format!("Scanning {}…", path.display()));
-            Task::future(async move {
-                let result = tokio::task::spawn_blocking(move || McdIndex::scan(&path))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r.map_err(|e| e.to_string()))
-                    .map(Arc::new);
-                Message::IndexLoaded(result)
-            })
+            load_index(move || McdIndex::scan(&path))
         }
         Message::IndexLoaded(Ok(idx)) => {
             state.platforms = idx.platforms.keys().cloned().collect();
-            state.selected_platform = state.platforms.first().cloned();
-            state.base_variants = state
-                .selected_platform
-                .as_ref()
-                .and_then(|p| idx.platforms.get(p))
-                .map(|p| p.base_variants.keys().cloned().collect())
-                .unwrap_or_default();
-            state.selected_bv = default_base_variant(&state.base_variants);
-            state.sync_bv_combo();
+            state.index = Some(idx);
+            if let Some(first) = state.platforms.first().cloned() {
+                state.set_platform(first);
+            }
             state.log(format!(
                 "Loaded {} — {} platform(s); {} base variant(s) on {}",
-                idx.source.describe(),
-                idx.platforms.len(),
+                state.data_label(),
+                state.platforms.len(),
                 state.base_variants.len(),
                 state.selected_platform.as_deref().unwrap_or("?"),
             ));
-            state.index = Some(idx);
             Task::none()
         }
         Message::IndexLoaded(Err(e)) => {
@@ -72,15 +88,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
 
         Message::PlatformChosen(p) => {
-            state.base_variants = state
-                .index
-                .as_ref()
-                .and_then(|idx| idx.platforms.get(&p))
-                .map(|pf| pf.base_variants.keys().cloned().collect())
-                .unwrap_or_default();
-            state.selected_platform = Some(p);
-            state.selected_bv = default_base_variant(&state.base_variants);
-            state.sync_bv_combo();
+            state.set_platform(p);
             Task::none()
         }
         Message::BvChosen(bv) => {
@@ -104,15 +112,11 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.fake_path = s;
             Task::none()
         }
-        Message::BrowseFakePath => Task::future(async {
-            let handle = rfd::AsyncFileDialog::new()
-                .set_title("Pick fake-CAN fixture")
-                .add_filter("CAN fixtures", &["can"])
-                .add_filter("All files", &["*"])
-                .pick_file()
-                .await;
-            Message::FakePathPicked(handle.map(|h| h.path().to_path_buf()))
-        }),
+        Message::BrowseFakePath => pick_file(
+            "Pick fake-CAN fixture",
+            &[("CAN fixtures", &["can"])],
+            Message::FakePathPicked,
+        ),
         Message::FakePathPicked(None) => Task::none(),
         Message::FakePathPicked(Some(p)) => {
             state.fake_path = p.display().to_string();
@@ -120,31 +124,31 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
 
         Message::DoIpHostChanged(s) => {
-            state.doip_host = s;
+            state.doip.host = s;
             Task::none()
         }
         Message::DiscoverDoIp => {
-            state.doip_scanning = true;
+            state.doip.scanning = true;
             state.log("Scanning for DoIP entities …");
             Task::future(async { Message::DoIpDiscovered(transport::discover_doip().await) })
         }
         Message::DoIpDiscovered(result) => {
-            state.doip_scanning = false;
+            state.doip.scanning = false;
             match result {
                 Ok(entities) => {
                     state.log(format!("DoIP scan: {} entit(ies)", entities.len()));
                     // A single hit is unambiguous, so save the user a click.
                     if let [only] = entities.as_slice() {
-                        state.doip_host = only.host.clone();
+                        state.doip.host = only.host.clone();
                     }
-                    state.doip_entities = entities;
+                    state.doip.entities = entities;
                 }
                 Err(e) => state.log(format!("DoIP scan failed: {e}")),
             }
             Task::none()
         }
         Message::DoIpEntityChosen(entity) => {
-            state.doip_host = entity.host;
+            state.doip.host = entity.host;
             Task::none()
         }
 
@@ -156,7 +160,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             // A staged write or flash only makes sense on the tab it was
             // staged from.
             state.write_confirm = None;
-            state.flash_confirm = false;
+            state.flash.confirm = false;
             Task::none()
         }
 
@@ -170,34 +174,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Selected(which, id) => {
-            state.catalog_mut(which).select(id);
-            match which {
-                // A record write is staged against one selection.
-                Catalog::Adapts | Catalog::Coding => state.write_confirm = None,
-                // Both send a request built from the database defaults, so
-                // the fields start seeded rather than blank.
-                Catalog::BasicSettings => {
-                    state.basic_settings.inputs = state
-                        .selected_routine_def()
-                        .and_then(|r| r.request.as_ref())
-                        .map(mcd_db::encode::prefill_defaults)
-                        .unwrap_or_default();
-                    // Do not abort a poll in flight; just reset the lifecycle
-                    // when nothing is polling.
-                    if state.polling_rid.is_none() {
-                        state.routine_run_state = RoutineRunState::Idle;
-                    }
-                }
-                Catalog::OutputTests => {
-                    state.output_tests.inputs = state
-                        .selected_test_def()
-                        .and_then(|t| t.control_data.as_ref())
-                        .map(mcd_db::encode::prefill_defaults)
-                        .unwrap_or_default();
-                    state.ot_run_state = OutputTestRunState::Idle;
-                }
-                Catalog::Dids | Catalog::Installation => {}
-            }
+            state.select_entry(which, id);
             Task::none()
         }
         Message::InputChanged(which, param_index, value) => {
@@ -213,27 +190,26 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::ReadDtcs => dtcs::read_dtcs(state),
         Message::DtcReadResult(r) => dtcs::handle_dtc_read(state, r),
         Message::DtcFilterChanged(f) => {
-            state.dtc_filter = f;
+            state.dtc.filter = f;
             Task::none()
         }
         Message::ClearDtcs(idx) => dtcs::clear_dtcs(state, idx),
         Message::StageClearDtcs(idx) => {
-            state.clear_confirm = Some(idx);
+            state.dtc.clear_confirm = Some(idx);
             Task::none()
         }
         Message::CancelClearDtcs => {
-            state.clear_confirm = None;
+            state.dtc.clear_confirm = None;
             Task::none()
         }
         Message::ClearDtcsResult { result, reconnect } => {
             dtcs::handle_dtc_clear(state, result, reconnect)
         }
 
-        Message::ReadAdapt(did) => records::read_adapt(state, did),
-        Message::AdaptReadResult(r) => records::handle_record_read(state, RecordKind::Adapt, r),
-
-        Message::ReadCoding(did) => records::read_coding(state, did),
-        Message::CodingReadResult(r) => records::handle_record_read(state, RecordKind::Coding, r),
+        Message::ReadRecord(kind, did) => records::read_record(state, kind, did),
+        Message::RecordReadResult { kind, result } => {
+            records::handle_record_read(state, kind, result)
+        }
 
         Message::WorkshopCodeChanged(s) => {
             state.workshop_code = s;
@@ -281,7 +257,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::ReadInstallationList => installation::read_list(state),
         Message::InstallationListResult(r) => installation::handle_read(state, r),
         Message::InstallShowAllToggled(v) => {
-            state.install_show_all = v;
+            state.install.show_all = v;
             Task::none()
         }
         Message::ConnectToBaseVariant(bv) => {
@@ -295,27 +271,27 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::FlashFilePicked(Some(path)) => flash::file_picked(state, path),
         Message::FlashContainersLoaded(r) => flash::handle_loaded(state, r),
         Message::FlashCandidateChosen(idx) => {
-            state.selected_flash = Some(idx);
-            state.flash_confirm = false;
+            state.flash.selected = Some(idx);
+            state.flash.confirm = false;
             Task::none()
         }
         Message::FlashGateToggled(gate, value) => {
-            *gate.flag_mut(&mut state.flash_options.exec) = value;
+            *gate.flag_mut(&mut state.flash.options.exec) = value;
             // Relaxing a safety gate must not ride in on an earlier confirm.
-            state.flash_confirm = false;
+            state.flash.confirm = false;
             Task::none()
         }
         Message::FlashSecurityLevelChanged(s) => {
-            state.flash_options.security_level = s;
-            state.flash_confirm = false;
+            state.flash.options.security_level = s;
+            state.flash.confirm = false;
             Task::none()
         }
         Message::StageFlash => {
-            state.flash_confirm = true;
+            state.flash.confirm = true;
             Task::none()
         }
         Message::CancelFlash => {
-            state.flash_confirm = false;
+            state.flash.confirm = false;
             Task::none()
         }
         Message::ConfirmFlash => flash::start_flash(state),
@@ -326,8 +302,6 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.log.clear();
             Task::none()
         }
-        // Not through `State::log`: that emits a `tracing` event, which the
-        // trace layer would feed straight back.
         Message::Trace(line) => {
             state.push_log(line);
             Task::none()

@@ -10,31 +10,13 @@
 //! ```
 
 use mcd_flash::{FlashContainer, FlashPlan, Sequence};
-use mcd_schema::ServicesFile;
 
-const LEGACY: &str = include_str!("fixtures/legacy.odx");
-const MODERN: &str = include_str!("fixtures/modern.odx");
-
-fn services() -> Option<ServicesFile> {
-    let path = std::env::var_os("MCD_FLASH_SERVICES")?;
-    let text = std::fs::read_to_string(&path).expect("read MCD_FLASH_SERVICES");
-    Some(serde_json::from_str(&text).expect("parse services file"))
-}
+#[macro_use]
+mod common;
+use common::{LEGACY, MODERN};
 
 fn plan(xml: &str) -> FlashPlan {
     FlashPlan::build(&FlashContainer::parse(xml).unwrap(), None).unwrap()
-}
-
-macro_rules! services_or_skip {
-    () => {
-        match services() {
-            Some(s) => s,
-            None => {
-                println!("SKIPPED: set MCD_FLASH_SERVICES to a SVC_*.json catalog");
-                return;
-            }
-        }
-    };
 }
 
 #[test]
@@ -108,11 +90,9 @@ fn modern_requests_omit_the_check_address() {
         [0x34, 0xAA, 0x41, 0x01, 0x00, 0x0F, 0xFF, 0x00]
     );
 
-    // At VW80126 2.0.0 the check formats are zero, so the address and size
-    // encode to nothing and only the record survives. The ALFID byte is still
-    // present here because this catalog's checkMemory is the pre-2.0 service
-    // that declares one; a 2.0 ECU's service omits those parameters and the
-    // same call yields `31 01 0202 0004 00000000`.
+    // At 2.0.0 the check formats are zero, so address and size encode to
+    // nothing. This catalog's checkMemory is the pre-2.0 service, so the
+    // (zero) ALFID byte still appears; a 2.0 service omits it.
     assert_eq!(
         seq.check_memory(step).unwrap().unwrap(),
         [0x31, 0x01, 0x02, 0x02, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00]

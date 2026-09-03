@@ -2,22 +2,22 @@
 //! routine runs the GUI polls DID 0x0102 ("Basic Settings Status") at 200 ms,
 //! not `31 03` RequestRoutineResults.
 
-use iced::widget::{button, row, rule, scrollable, text, Column};
-use iced::{Element, Length, Task};
+use iced::widget::{button, row, rule, text, Column};
+use iced::{Element, Task};
 
 use automotive::uds::RoutineControlType;
 
 use mcd_db::codec::decode_structure_into;
-use mcd_db::encode::encode_option_record;
+use mcd_db::encode::{encode_option_record, hex_bytes};
 
 use crate::fingerprint::{fingerprint_summary, fingerprint_writes};
 use crate::message::Message;
-use crate::state::{Catalog, RoutineRunState, State};
+use crate::security::login_note;
+use crate::state::{Catalog, RoutineRunState, State, Status};
 use crate::widgets::{
-    decoded_table, filter_bar, list_detail_tab, list_pane, security_login_row, value_input_rows,
-    workshop_code_row, ListEntry,
+    decoded_table, detail_header, fill_scroll, filter_bar, list_detail_tab, list_pane,
+    option_preview, security_login_row, value_input_rows, workshop_code_row, ListEntry,
 };
-use mcd_db::encode::hex_bytes;
 
 // ─── View ───────────────────────────────────────────────────────────────────
 
@@ -71,12 +71,11 @@ fn routine_detail_view(state: &State, rid: u32) -> Element<'_, Message> {
     let Some(routine) = state.selected_routine_def() else {
         return text(format!("RID 0x{rid:04X} not in current catalog")).into();
     };
-    let mut col = Column::new().spacing(3);
-    col = col.push(text(format!("0x{:04X} — {}", routine.rid, routine.name)).size(16));
-    if let Some(ln) = routine.long_name.as_deref().filter(|s| !s.is_empty()) {
-        col = col.push(text(ln).size(12));
-    }
-    col = col.push(rule::horizontal(1));
+    let mut col = Column::new().spacing(3).push(detail_header(
+        routine.rid,
+        &routine.name,
+        routine.long_name.as_deref(),
+    ));
 
     // One input widget per VALUE request parameter (`value_input_for` skips
     // CODED-CONST / RESERVED).
@@ -88,18 +87,14 @@ fn routine_detail_view(state: &State, rid: u32) -> Element<'_, Message> {
         }
     }
 
-    // Eligibility + option-record preview.
-    let (eligible, option_hint): (bool, String) = match routine.request.as_ref() {
-        None => (true, "(no option record)".into()),
-        Some(s) => match encode_option_record(s, &state.basic_settings.inputs) {
-            // An empty struct, or one whose only parameters are the database's
-            // empty `DOP_BYTEFIELDEmpty` placeholder, carries no option bytes.
-            Ok(None) => (true, "(no option record)".into()),
-            Ok(Some(bytes)) if bytes.is_empty() => (true, "(no option record)".into()),
-            Ok(Some(bytes)) => (true, format!("option_record: {}", hex_bytes(&bytes))),
-            Err(e) => (false, format!("needs user input: {e}")),
+    let (eligible, option_hint) = option_preview(
+        routine.request.as_ref(),
+        &state.basic_settings.inputs,
+        |bytes| match bytes {
+            Some(b) => format!("option_record: {}", hex_bytes(b)),
+            None => "(no option record)".into(),
         },
-    };
+    );
     col = col.push(text(option_hint).size(12));
 
     col = col.push(workshop_code_row(state));
@@ -122,18 +117,15 @@ fn routine_detail_view(state: &State, rid: u32) -> Element<'_, Message> {
     col = col.push(row![start_btn, stop_btn].spacing(6));
     col = col.push(text(format!("State: {}", state.routine_run_state.label())).size(12));
 
-    if let Some(raw) = state.basic_settings.decode_raw.as_ref() {
+    if let Some(raw) = state.basic_settings.raw.as_ref() {
         col = col.push(rule::horizontal(1));
         col = col.push(text(format!("Raw ({} bytes): {}", raw.len(), hex_bytes(raw))).size(12));
     }
-    if !state.basic_settings.decode.is_empty() {
+    if !state.basic_settings.decoded.is_empty() {
         col = col.push(rule::horizontal(1));
-        col = col.push(decoded_table(&state.basic_settings.decode, 12.0));
+        col = col.push(decoded_table(&state.basic_settings.decoded, 12.0));
     }
-    scrollable(col)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    fill_scroll(col)
 }
 
 // ─── Basic Settings Status (DID 0x0102) ─────────────────────────────────────
@@ -174,9 +166,8 @@ pub fn start_routine(state: &mut State, rid: u32) -> Task<Message> {
         },
         None => None,
     };
-    let Some(handle) = state.session_handle.clone() else {
+    let Some(handle) = state.handle_or_log("Start routine") else {
         state.routine_run_state = RoutineRunState::Error("not connected".into());
-        state.log(format!("Start RID 0x{rid:04X} blocked: not connected"));
         return Task::none();
     };
     // MCD writes the programmingDate + repair-shop code before starting a
@@ -193,17 +184,14 @@ pub fn start_routine(state: &mut State, rid: u32) -> Task<Message> {
     let login = state.login.code();
     state.polling_rid = Some(rid);
     state.routine_run_state = RoutineRunState::Starting;
-    state.basic_settings.decode.clear();
-    state.basic_settings.decode_raw = None;
+    state.basic_settings.decoded.clear();
+    state.basic_settings.raw = None;
     let hex_opt = option
         .as_deref()
         .map_or_else(|| "(none)".to_string(), hex_bytes);
-    let login_note = match login {
-        Some(code) => format!("security login (code {code}), "),
-        None => String::new(),
-    };
     state.log(format!(
-        "Routine 0x{rid:04X} START — {login_note}fingerprint [{}], option_record: {hex_opt}",
+        "Routine 0x{rid:04X} START — {}fingerprint [{}], option_record: {hex_opt}",
+        login_note(login),
         fingerprint_summary(&fingerprint),
     ));
     Task::future(async move {
@@ -221,7 +209,7 @@ pub fn start_routine(state: &mut State, rid: u32) -> Task<Message> {
 }
 
 pub fn stop_routine(state: &mut State, rid: u32) -> Task<Message> {
-    let Some(handle) = state.session_handle.clone() else {
+    let Some(handle) = state.handle_or_log("Stop routine") else {
         state.routine_run_state = RoutineRunState::Error("not connected".into());
         return Task::none();
     };
@@ -255,6 +243,7 @@ pub fn handle_routine_start(
 ) -> Task<Message> {
     match result {
         Ok(payload) => {
+            state.status = Status::Connected;
             state.routine_run_state = RoutineRunState::Running;
             if let Some(bytes) = payload {
                 state.log(format!(
@@ -265,9 +254,9 @@ pub fn handle_routine_start(
             }
         }
         Err(e) => {
-            state.routine_run_state = RoutineRunState::Error(e.clone());
             state.polling_rid = None;
             state.log(format!("Start failed: {e}"));
+            routine_failed(state, e);
         }
     }
     Task::none()
@@ -276,15 +265,23 @@ pub fn handle_routine_start(
 pub fn handle_routine_stop(state: &mut State, result: Result<(), String>) -> Task<Message> {
     match result {
         Ok(_) => {
+            state.status = Status::Connected;
             state.routine_run_state = RoutineRunState::Stopped;
             state.log("Routine stopped");
         }
         Err(e) => {
-            state.routine_run_state = RoutineRunState::Error(e.clone());
             state.log(format!("Stop failed: {e}"));
+            routine_failed(state, e);
         }
     }
     Task::none()
+}
+
+/// A routine operation failed on the wire: shown on the tab and in the
+/// status bar alike.
+fn routine_failed(state: &mut State, e: String) {
+    state.routine_run_state = RoutineRunState::Error(e.clone());
+    state.status = Status::Error(e);
 }
 
 pub fn handle_routine_results(
@@ -296,8 +293,8 @@ pub fn handle_routine_results(
             // Byte 0 of the DID 0x0102 read is the status; polling stops once
             // the finished bit is set.
             let bytes = payload.unwrap_or_default();
-            state.basic_settings.decode.clear();
-            state.basic_settings.decode_raw = Some(bytes.clone());
+            state.basic_settings.decoded.clear();
+            state.basic_settings.raw = Some(bytes.clone());
             let status = bytes.first().copied().unwrap_or(0);
             let label = basic_setting_status_label(status);
             if status & BASIC_SETTING_FINISHED_MASK != 0 {
@@ -311,21 +308,21 @@ pub fn handle_routine_results(
             }
         }
         Err(e) => {
-            state.routine_run_state = RoutineRunState::Error(e.clone());
             state.polling_rid = None;
             state.log(format!("Basic Settings Status poll failed: {e}"));
+            routine_failed(state, e);
         }
     }
     Task::none()
 }
 
 fn decode_routine_result(state: &mut State, bytes: &[u8]) {
-    state.basic_settings.decode_raw = Some(bytes.to_vec());
-    state.basic_settings.decode.clear();
+    state.basic_settings.raw = Some(bytes.to_vec());
+    state.basic_settings.decoded.clear();
     let Some(routine) = state.selected_routine_def() else {
         return;
     };
     if let Some(result_struct) = routine.result.as_ref() {
-        state.basic_settings.decode = decode_structure_into(result_struct, bytes);
+        state.basic_settings.decoded = decode_structure_into(result_struct, bytes);
     }
 }

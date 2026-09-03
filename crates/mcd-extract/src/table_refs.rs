@@ -29,6 +29,23 @@ pub(crate) fn map_entry<'a>(layer: &'a Value, map_name: &str, key: &str) -> Opti
     })
 }
 
+/// The sorted `(name, code)` pairs of the TEXTTABLE DOP `dop_name` names in
+/// the layer's `dop_refs_map`; `None` when the layer has no such DOP or it
+/// is empty.
+pub(crate) fn name_codes(
+    project: &Project,
+    layer: &Value,
+    dop_name: &str,
+) -> Result<Option<Vec<(String, i64)>>> {
+    let Some(tt_ref) = map_entry(layer, "dop_refs_map", dop_name) else {
+        return Ok(None);
+    };
+    let text_table = project.load_object_by_reference(tt_ref)?;
+    let mut pairs = texttable_name_codes(&text_table)?;
+    pairs.sort_by_key(|(_, code)| *code);
+    Ok((!pairs.is_empty()).then_some(pairs))
+}
+
 /// `(name, 16-bit code)` pairs from a `DOP_*_DOP_TEXTTABLE*` object — each
 /// compu scale's `compu_const.value` (the entry name) and
 /// `compu_const_as_coded_value.value` (the code: a Basic Settings RID or an

@@ -56,12 +56,11 @@ pub const CODING: TableSection = TableSection {
 /// has no such service.
 pub fn extract_variant(
     project: &Project,
-    protocol: &[Value],
+    layers: &[&Value],
     job: &VariantJob,
     section: TableSection,
 ) -> Result<Option<SectionFile>> {
-    let layers = job.layers(protocol);
-    match keys_and_table(project, &layers, &job.variant_layer, section)? {
+    match keys_and_table(project, layers, &job.variant_layer, section)? {
         None => Ok(None),
         Some(table) => Ok(Some(SectionFile {
             name: format!("{}_{}", section.file_prefix, job.variant_name),
@@ -77,7 +76,7 @@ struct Table {
 
 fn keys_and_table(
     project: &Project,
-    layers: &[Value],
+    layers: &[&Value],
     layer_data: &Value,
     section: TableSection,
 ) -> Result<Option<Table>> {
@@ -121,6 +120,7 @@ fn keys_and_table(
     let table_key = table_key.ok_or_else(|| perr("no table key parameter"))?;
     let table_struct = table_struct.ok_or_else(|| perr("no table struct parameter"))?;
 
+    // SID at byte 0, DID at 1–2, record data from 3.
     check_position(table_key, 1, "table key")?;
     if section.check_struct_position {
         check_position(table_struct, 3, "table struct")?;
@@ -133,7 +133,8 @@ fn keys_and_table(
     for k in parsed_keys
         .get("keys")
         .and_then(J::as_array)
-        .unwrap_or(&Vec::new())
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
     {
         let did = k
             .get("key_value")
@@ -149,7 +150,8 @@ fn keys_and_table(
     for row in parsed_struct
         .get("table_rows")
         .and_then(J::as_array)
-        .unwrap_or(&Vec::new())
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
     {
         if let Some(name) = row.get("long_name").and_then(J::as_str) {
             rows.insert(name.to_string(), row.clone());
@@ -184,7 +186,7 @@ fn build_dids(table: &Table, section: TableSection) -> Result<Vec<J>> {
             })
             .ok_or_else(|| perr(format!("failed to find table row for DID {did}")))?;
 
-        if !row.get("default_value").map(J::is_null).unwrap_or(true) {
+        if row.get("default_value").is_some_and(|v| !v.is_null()) {
             return Err(perr("table row parameter has a default"));
         }
         if row.get("parameter_type").and_then(J::as_str) != Some("VALUE") {

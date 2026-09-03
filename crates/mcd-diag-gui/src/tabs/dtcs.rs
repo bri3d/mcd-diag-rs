@@ -22,13 +22,12 @@ use mcd_db::encode::hex_bytes;
 // ─── View ───────────────────────────────────────────────────────────────────
 
 pub fn view(state: &State) -> Element<'_, Message> {
-    let read_btn = button("Read DTCs").on_press_maybe(
-        matches!(state.status, Status::Connected | Status::Idle).then_some(Message::ReadDtcs),
-    );
+    let busy = state.status.is_busy();
+    let read_btn = button("Read DTCs").on_press_maybe((!busy).then_some(Message::ReadDtcs));
     let clear_controls = clear_controls(state);
     let filter_pick: Element<'_, Message> = pick_list(
         DtcFilter::ALL,
-        Some(state.dtc_filter),
+        Some(state.dtc.filter),
         Message::DtcFilterChanged,
     )
     .width(Length::Fixed(160.0))
@@ -40,16 +39,16 @@ pub fn view(state: &State) -> Element<'_, Message> {
         None => col = col.push(text("(no DTCs read yet — click Read DTCs)")),
         Some(list) if list.is_empty() => col = col.push(text("✓ no DTCs stored")),
         Some(list) => {
-            let busy = state.status.is_busy();
             let shown: Vec<_> = list
                 .iter()
-                .filter(|d| state.dtc_filter.matches(d.level as u8))
+                .filter(|d| state.dtc.filter.matches(d.level as u8))
                 .collect();
             count_label = format!("{} of {} shown", shown.len(), list.len());
             if shown.is_empty() {
                 col = col.push(text("(no DTCs match the current filter)"));
             }
             for d in shown {
+                let status = d.level as u8;
                 let desc = d
                     .raw_description
                     .as_deref()
@@ -58,13 +57,12 @@ pub fn view(state: &State) -> Element<'_, Message> {
                     .on_press_maybe((!busy).then_some(Message::FetchFreezeFrame(d.trouble_code)));
                 col = col.push(
                     row![
-                        dtc_severity_chip(d.level as u8),
+                        dtc_severity_chip(status),
                         column![
                             text(format!(
-                                "{}  [{}]  status=0x{:02X}",
+                                "{}  [{}]  status=0x{status:02X}",
                                 d.dtc,
-                                dtc_status_label(d.level as u8),
-                                d.level
+                                dtc_status_label(status),
                             ))
                             .size(13),
                             text(desc).size(11),
@@ -76,7 +74,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
                     .spacing(8)
                     .align_y(Alignment::Center),
                 );
-                if let Some(snapshot) = state.freeze_frames_for_dtc.get(&d.trouble_code) {
+                if let Some(snapshot) = state.dtc.freeze_frames.get(&d.trouble_code) {
                     col = col.push(freeze_frame_block(snapshot));
                 }
                 col = col.push(rule::horizontal(1));
@@ -99,7 +97,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
 /// The clear buttons this ECU offers, from its service catalog. A functional
 /// clear reaches every module on the bus, so it is staged for confirmation.
 fn clear_controls(state: &State) -> Element<'_, Message> {
-    let ready = matches!(state.status, Status::Connected | Status::Idle);
+    let ready = !state.status.is_busy();
     if state.session.clears.is_empty() {
         if state.session_handle.is_none() {
             return space::horizontal().into();
@@ -111,7 +109,7 @@ fn clear_controls(state: &State) -> Element<'_, Message> {
         .size(11)
         .into();
     }
-    if let Some(idx) = state.clear_confirm {
+    if let Some(idx) = state.dtc.clear_confirm {
         let Some(clear) = state.session.clears.get(idx) else {
             return space::horizontal().into();
         };
@@ -153,19 +151,17 @@ fn clear_controls(state: &State) -> Element<'_, Message> {
 /// Decode an ISO 14229-1 DTC status byte into a short, human label. Bit names
 /// match the standard; the "Active" filter is `failed | confirmed`.
 fn dtc_status_label(status: u8) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    if status & 0x01 != 0 {
-        parts.push("failed");
-    }
-    if status & 0x04 != 0 {
-        parts.push("pending");
-    }
-    if status & 0x08 != 0 {
-        parts.push("confirmed");
-    }
-    if status & 0x80 != 0 {
-        parts.push("MIL");
-    }
+    const BITS: [(u8, &str); 4] = [
+        (DtcFilter::TEST_FAILED, "failed"),
+        (DtcFilter::PENDING, "pending"),
+        (DtcFilter::CONFIRMED, "confirmed"),
+        (DtcFilter::WARNING_INDICATOR, "MIL"),
+    ];
+    let parts: Vec<&str> = BITS
+        .iter()
+        .filter(|(bit, _)| status & bit != 0)
+        .map(|(_, name)| *name)
+        .collect();
     if parts.is_empty() {
         "—".into()
     } else {
@@ -229,8 +225,7 @@ fn freeze_frame_block(snapshot: &FreezeFrameSnapshot) -> Element<'_, Message> {
 // ─── Ops ────────────────────────────────────────────────────────────────────
 
 pub fn read_dtcs(state: &mut State) -> Task<Message> {
-    let Some(handle) = state.session_handle.clone() else {
-        state.log("Read DTCs: not connected");
+    let Some(handle) = state.handle_or_log("Read DTCs") else {
         return Task::none();
     };
     state.status = Status::READING_DTCS;
@@ -239,7 +234,7 @@ pub fn read_dtcs(state: &mut State) -> Task<Message> {
 }
 
 pub fn clear_dtcs(state: &mut State, idx: usize) -> Task<Message> {
-    state.clear_confirm = None;
+    state.dtc.clear_confirm = None;
     let Some(clear) = state.session.clears.get(idx).cloned() else {
         state.log("Clear DTCs: no such clear request");
         return Task::none();
@@ -248,8 +243,7 @@ pub fn clear_dtcs(state: &mut State, idx: usize) -> Task<Message> {
     if clear.is_functional() {
         return clear_dtcs_functional(state, clear, summary);
     }
-    let Some(handle) = state.session_handle.clone() else {
-        state.log("Clear DTCs: not connected");
+    let Some(handle) = state.handle_or_log("Clear DTCs") else {
         return Task::none();
     };
     state.status = Status::CLEARING_DTCS;
@@ -313,24 +307,29 @@ pub fn handle_dtc_clear(
     result: Result<String, String>,
     reconnect: bool,
 ) -> Task<Message> {
-    let ok = result.is_ok();
-    match result {
-        Ok(summary) => state.log(format!("DTCs cleared via {summary}")),
-        Err(e) => state.log(format!("Clear DTCs failed: {e}")),
-    }
+    let failed = match &result {
+        Ok(summary) => {
+            state.log(format!("DTCs cleared via {summary}"));
+            None
+        }
+        Err(e) => {
+            state.log(format!("Clear DTCs failed: {e}"));
+            Some(e.clone())
+        }
+    };
     if reconnect {
         // Unconditional: the session was released to send the clear, so a
         // failure would otherwise leave the GUI with no transport.
         state.log("Reconnecting…");
         return crate::connect::connect(state);
     }
-    if !ok {
-        state.status = Status::Connected;
+    if let Some(e) = failed {
+        state.status = Status::Error(e);
         return Task::none();
     }
     // Drop the stale list + freeze frames, then re-read.
     state.session.dtcs = None;
-    state.freeze_frames_for_dtc.clear();
+    state.dtc.freeze_frames.clear();
     read_dtcs(state)
 }
 
@@ -338,14 +337,15 @@ pub fn handle_dtc_read(
     state: &mut State,
     result: Result<Vec<RawDtcEntry>, String>,
 ) -> Task<Message> {
-    state.status = Status::Connected;
     let raw = match result {
         Ok(raw) => raw,
         Err(e) => {
             state.log(format!("DTC read failed: {e}"));
+            state.status = Status::Error(e);
             return Task::none();
         }
     };
+    state.status = Status::Connected;
     state.log(format!("Read {} DTC entries", raw.len()));
 
     // Load the description database for the detected variant. On any failure
@@ -371,14 +371,6 @@ pub fn handle_dtc_read(
             }
         },
     };
-
-    // Sample line so a wire-vs-DB key mismatch shows in the log.
-    if let (Some(w), Some(d)) = (raw.first(), dtcs.first()) {
-        state.log(format!(
-            "DTC sample — wire=0x{:06X}, db.trouble_code=0x{:06X} (dtc={})",
-            w.dtc_24, d.trouble_code, d.dtc,
-        ));
-    }
 
     let merged = annotate_dtcs(raw, &dtcs);
     let matched = merged
@@ -411,33 +403,32 @@ fn load_dtc_database(bv: &BaseVariantIndex, detected_ev: Option<&str>) -> Result
 /// `trouble_code` field — so that is the primary lookup key; the SAE J2012
 /// form is a fallback. The displayed code always comes from the database.
 fn annotate_dtcs(raw: Vec<RawDtcEntry>, db: &[Dtc]) -> Vec<Dtc> {
-    let mut out = Vec::with_capacity(raw.len());
-    for entry in raw {
-        let hit = db
-            .iter()
-            .find(|d| d.trouble_code == entry.dtc_24)
-            .or_else(|| {
-                let sae = format_dtc(entry.dtc_24);
-                db.iter().find(|d| d.dtc == sae)
-            });
-        out.push(match hit {
-            Some(d) => Dtc {
+    raw.into_iter()
+        .map(|entry| {
+            let hit = db
+                .iter()
+                .find(|d| d.trouble_code == entry.dtc_24)
+                .or_else(|| {
+                    let sae = format_dtc(entry.dtc_24);
+                    db.iter().find(|d| d.dtc == sae)
+                });
+            let (dtc, raw_description, translated_description) = match hit {
+                Some(d) => (
+                    d.dtc.clone(),
+                    d.raw_description.clone(),
+                    d.translated_description.clone(),
+                ),
+                None => (format!("0x{:06X}", entry.dtc_24), None, None),
+            };
+            Dtc {
                 trouble_code: entry.dtc_24,
-                dtc: d.dtc.clone(),
+                dtc,
                 level: entry.status as u32,
-                raw_description: d.raw_description.clone(),
-                translated_description: d.translated_description.clone(),
-            },
-            None => Dtc {
-                trouble_code: entry.dtc_24,
-                dtc: format!("0x{:06X}", entry.dtc_24),
-                level: entry.status as u32,
-                raw_description: None,
-                translated_description: None,
-            },
-        });
-    }
-    out
+                raw_description,
+                translated_description,
+            }
+        })
+        .collect()
 }
 
 /// 24-bit UDS DTC → SAE J2012 string (`"P012300"`). Encoding: FORMATS.md §7.
@@ -455,12 +446,10 @@ fn format_dtc(code: u32) -> String {
 // ─── Freeze frames (UDS 0x19 0x06) ──────────────────────────────────────────
 
 pub fn fetch_freeze_frame(state: &mut State, dtc_24: u32) -> Task<Message> {
-    let Some(handle) = state.session_handle.clone() else {
-        state.log("Freeze frame: not connected");
+    let Some(handle) = state.handle_or_log("Freeze frame") else {
         return Task::none();
     };
     state.status = Status::READING_FREEZE_FRAME;
-    state.freeze_frame_fetch = Some(dtc_24);
     state.log(format!("Reading freeze frame for DTC 0x{dtc_24:06X}…"));
     Task::future(async move {
         let result = handle.read_freeze_frame(dtc_24).await;
@@ -473,30 +462,25 @@ pub fn handle_freeze_frame(
     dtc_24: u32,
     result: Result<Vec<u8>, String>,
 ) -> Task<Message> {
-    state.status = Status::Connected;
-    state.freeze_frame_fetch = None;
-    match result {
+    let snapshot = match result {
         Ok(payload) => {
+            state.status = Status::Connected;
             state.log(format!(
                 "DTC 0x{dtc_24:06X} freeze frame: {} bytes",
                 payload.len()
             ));
-            let snapshot =
-                decode_freeze_frame_payload(state.session.freeze_frames.as_deref(), &payload);
-            state.freeze_frames_for_dtc.insert(dtc_24, snapshot);
+            decode_freeze_frame_payload(state.session.freeze_frames.as_deref(), &payload)
         }
         Err(e) => {
             state.log(format!("Freeze frame read failed: {e}"));
-            state.freeze_frames_for_dtc.insert(
-                dtc_24,
-                FreezeFrameSnapshot {
-                    raw: Vec::new(),
-                    records: Vec::new(),
-                    error: Some(e),
-                },
-            );
+            state.status = Status::Error(e.clone());
+            FreezeFrameSnapshot {
+                error: Some(e),
+                ..Default::default()
+            }
         }
-    }
+    };
+    state.dtc.freeze_frames.insert(dtc_24, snapshot);
     Task::none()
 }
 
@@ -508,61 +492,53 @@ fn decode_freeze_frame_payload(
 ) -> FreezeFrameSnapshot {
     let mut snapshot = FreezeFrameSnapshot {
         raw: payload.to_vec(),
-        records: Vec::new(),
-        error: None,
+        ..Default::default()
     };
     if payload.len() < 4 {
         snapshot.error = Some(format!("response too short: {} bytes", payload.len()));
         return snapshot;
     }
+    let mut push = |record_id, name: String, rows| {
+        snapshot.records.push(FreezeFrameRecordRows {
+            record_id,
+            name,
+            rows,
+        })
+    };
     let mut off = 4; // skip 3-byte DTC + 1-byte status
+    let mut error = None;
     while off < payload.len() {
         let record_id = payload[off] as u32;
         off += 1;
         let Some(catalog) = catalog else {
-            snapshot.records.push(FreezeFrameRecordRows {
-                record_id,
-                name: format!("record {record_id}"),
-                rows: Vec::new(),
-            });
-            // No catalog — bail out so we don't misframe the rest.
-            snapshot.error =
-                Some("no freeze-frame schema for this ECU variant or base variant".to_owned());
+            push(record_id, format!("record {record_id}"), Vec::new());
+            error = Some("no freeze-frame schema for this ECU variant or base variant".to_owned());
             break;
         };
         let Some(record) = catalog.lookup(record_id) else {
-            // Unknown record id — we don't know its length to skip past it,
-            // so everything after it is unreadable too.
-            snapshot.records.push(FreezeFrameRecordRows {
+            // Unknown length, so nothing after it can be framed either.
+            push(
                 record_id,
-                name: format!("unknown record 0x{record_id:02X}"),
-                rows: Vec::new(),
-            });
-            snapshot.error = Some(format!(
-                "record 0x{record_id:02X} is not in the freeze-frame schema —                  its length is unknown, so the rest of the response was not decoded"
+                format!("unknown record 0x{record_id:02X}"),
+                Vec::new(),
+            );
+            error = Some(format!(
+                "record 0x{record_id:02X} is not in the freeze-frame schema — its length is unknown, so the rest of the response was not decoded"
             ));
             break;
         };
         let byte_size = record.structure.byte_size.unwrap_or(0) as usize;
-        if byte_size == 0 || off + byte_size > payload.len() {
-            // Variable / end-of-PDU record — consume the remainder.
-            let rows = decode_structure_into(&record.structure, &payload[off..]);
-            snapshot.records.push(FreezeFrameRecordRows {
-                record_id,
-                name: record.name.clone(),
-                rows,
-            });
-            break;
-        }
-        let slice = &payload[off..off + byte_size];
-        let rows = decode_structure_into(&record.structure, slice);
-        snapshot.records.push(FreezeFrameRecordRows {
-            record_id,
-            name: record.name.clone(),
-            rows,
-        });
-        off += byte_size;
+        // A variable / end-of-PDU record consumes the remainder.
+        let end = if byte_size == 0 || off + byte_size > payload.len() {
+            payload.len()
+        } else {
+            off + byte_size
+        };
+        let rows = decode_structure_into(&record.structure, &payload[off..end]);
+        push(record_id, record.name.clone(), rows);
+        off = end;
     }
+    snapshot.error = error;
     snapshot
 }
 

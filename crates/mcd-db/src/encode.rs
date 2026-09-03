@@ -35,11 +35,8 @@ pub fn encode_option_record(
     if structure.parameters.is_empty() {
         return Ok(None);
     }
-    // First check eligibility — every parameter must be a kind we encode.
-    // LENGTH-KEY is allowed: its value is computed from the encoded length of
-    // the sibling PARAM-LENGTH-INFO-TYPE VALUE that references it by
-    // `length_key_short_name`, not entered by the user. See the second pass
-    // below.
+    // Reject unsupported kinds up front. LENGTH-KEY passes: the second pass
+    // fills it from its sibling's encoded length.
     for p in &structure.parameters {
         if p.kind() == ParamKind::Other {
             return Err(format!(
@@ -49,19 +46,15 @@ pub fn encode_option_record(
             ));
         }
     }
-    // Compute required buffer size — explicit byte_size if available, else
-    // derived from the highest fixed-width parameter end-byte.  A
-    // variable-length VALUE parameter grows the buffer as it is encoded.
+    // Static size: `byte_size`, or the furthest fixed-width parameter end.
+    // Variable-length VALUEs grow the buffer as they are written.
     let mut size = structure.byte_size.unwrap_or(0) as usize;
     for p in &structure.parameters {
         size = size.max(scalar::leaf_end(p).unwrap_or(0));
     }
     let mut buf = vec![0u8; size];
-    // PARAM-LENGTH-INFO-TYPE VALUEs are placed sequentially after the static
-    // prefix. `dynamic_cursor` tracks the next byte they should occupy;
-    // `dynamic_lengths` records each one's encoded byte length keyed by its
-    // paired LENGTH-KEY's short_name, so the second pass can fill the
-    // LENGTH-KEY field with the right value.
+    // Variable-length VALUEs go sequentially after the static prefix; their
+    // byte lengths, keyed by LENGTH-KEY short name, feed the second pass.
     let mut dynamic_cursor: Option<usize> = None;
     let mut dynamic_lengths: BTreeMap<String, u64> = BTreeMap::new();
     let has_length_key = structure
@@ -112,10 +105,8 @@ pub fn encode_option_record(
         }
     }
 
-    // Second pass: fill each LENGTH-KEY with the encoded byte length of the
-    // sibling parameter it identifies. An orphan LENGTH-KEY (no paired
-    // PARAM-LENGTH-INFO-TYPE VALUE) gets 0, which is what an empty payload
-    // would say.
+    // Second pass: each LENGTH-KEY takes its sibling's encoded byte length;
+    // an orphan LENGTH-KEY gets 0.
     if has_length_key {
         for p in &structure.parameters {
             if p.kind() != ParamKind::LengthKey {
@@ -163,11 +154,7 @@ fn encode_dynamic_value(
     };
     let bp = p.byte_position.unwrap_or(0) as usize;
     let start = cursor.unwrap_or(buf.len()).max(bp);
-    let end = start + bytes.len();
-    if buf.len() < end {
-        buf.resize(end, 0);
-    }
-    buf[start..end].copy_from_slice(&bytes);
+    let end = place_bytes(buf, start, &bytes);
     *cursor = Some(end);
     // Pair this value's byte length with its LENGTH-KEY (if the DOP names one).
     if let Some(Dop::Leaf(leaf)) = &p.dop {
@@ -262,32 +249,34 @@ fn encode_value_param(
             };
         }
     };
-    match value_input_for(p).ok_or_else(|| format!("'{name}' is not an editable parameter"))? {
-        ValueInput::Choice(_) => {
-            let leaf = leaf_of(p)?;
-            let coded = texttable_options(leaf)
-                .into_iter()
-                .find(|(label, _)| label == input)
-                .map(|(_, coded)| coded)
-                .ok_or_else(|| format!("'{name}': '{input}' is not a valid option"))?;
-            scalar::write_param(buf, p, coded)
-        }
+    let input_kind =
+        value_input_for(p).ok_or_else(|| format!("'{name}' is not an editable parameter"))?;
+    let coded = match input_kind {
+        ValueInput::Choice(_) => texttable_options(leaf_of(p)?)
+            .into_iter()
+            .find(|(label, _)| label == input)
+            .map(|(_, coded)| coded)
+            .ok_or_else(|| format!("'{name}': '{input}' is not a valid option"))?,
         ValueInput::Number { .. } => {
-            let leaf = leaf_of(p)?;
-            let coded = encode_number(leaf, input).map_err(|e| format!("'{name}': {e}"))?;
-            scalar::write_param(buf, p, coded)
+            encode_number(leaf_of(p)?, input).map_err(|e| format!("'{name}': {e}"))?
         }
         ValueInput::Hex => {
             let bytes = parse_hex(input).map_err(|e| format!("'{name}': {e}"))?;
-            let start = p.byte_position.unwrap_or(0) as usize;
-            let end = start + bytes.len();
-            if buf.len() < end {
-                buf.resize(end, 0);
-            }
-            buf[start..end].copy_from_slice(&bytes);
-            Ok(())
+            place_bytes(buf, p.byte_position.unwrap_or(0) as usize, &bytes);
+            return Ok(());
         }
+    };
+    scalar::write_param(buf, p, coded)
+}
+
+/// Copy `bytes` into `buf` at `start`, growing it as needed; returns the end.
+fn place_bytes(buf: &mut Vec<u8>, start: usize, bytes: &[u8]) -> usize {
+    let end = start + bytes.len();
+    if buf.len() < end {
+        buf.resize(end, 0);
     }
+    buf[start..end].copy_from_slice(bytes);
+    end
 }
 
 /// The coded value a database constant names.
@@ -310,7 +299,12 @@ pub(crate) fn coded_from_scalar(leaf: &LeafDop, value: &serde_json::Value) -> Op
 }
 
 fn leaf_of(p: &Parameter) -> Result<&LeafDop, String> {
-    scalar::leaf_of(p).ok_or_else(|| "parameter has no leaf DOP".into())
+    scalar::leaf_of(p).ok_or_else(|| {
+        format!(
+            "parameter '{}' has no leaf DOP",
+            p.display_name().unwrap_or("?")
+        )
+    })
 }
 
 /// `(label, coded value)` pairs for a `TEXTTABLE` leaf, in dump order.
@@ -320,9 +314,8 @@ pub(crate) fn texttable_options(leaf: &LeafDop) -> Vec<(String, u64)> {
         .iter()
         .filter_map(|s| {
             let coded = scalar::json_u64(&s.lower_limit)?;
-            // Must match `codec`'s label exactly: the GUI seeds a dropdown
-            // from a decoded read, so a label mismatch would leave the
-            // pick-list with no selection.
+            // Must equal `codec`'s label — the GUI seeds dropdowns from
+            // decoded reads.
             let label = s
                 .display_name()
                 .filter(|l| !l.is_empty())
@@ -424,23 +417,28 @@ pub fn prefill_defaults(structure: &Structure) -> BTreeMap<usize, String> {
         let Some(input) = value_input_for(p) else {
             continue;
         };
-        if let Some(default) = p.fixed_or_default() {
-            let seed = match default {
+        let seed = match (p.fixed_or_default(), &input) {
+            // Hex fields take the database string as typed.
+            (Some(default), ValueInput::Hex) => match default {
                 serde_json::Value::String(s) => s.clone(),
                 serde_json::Value::Number(n) => n.to_string(),
-                serde_json::Value::Bool(b) => b.to_string(),
                 _ => continue,
-            };
-            map.insert(idx, seed);
-            continue;
-        }
-        // No database default — but a single-option TEXTTABLE has only one
-        // valid choice, so pre-select it.
-        if let ValueInput::Choice(mut options) = input {
-            if options.len() == 1 {
-                map.insert(idx, options.remove(0));
+            },
+            // Resolve the constant to its coded value first: a string may be
+            // a TEXTTABLE label or `bytes_hex`, never decimal.
+            (Some(default), _) => {
+                let Ok(leaf) = leaf_of(p) else { continue };
+                let Some(coded) = coded_from_scalar(leaf, default) else {
+                    continue;
+                };
+                seed_for(&input, leaf, coded)
             }
-        }
+            // No database default; a single-option TEXTTABLE has one valid
+            // choice, so pre-select it.
+            (None, ValueInput::Choice(options)) if options.len() == 1 => options[0].clone(),
+            (None, _) => continue,
+        };
+        map.insert(idx, seed);
     }
     map
 }
@@ -448,43 +446,35 @@ pub fn prefill_defaults(structure: &Structure) -> BTreeMap<usize, String> {
 /// The input-field string for one `VALUE` parameter given the raw read
 /// bytes.  Returns `None` for non-`VALUE` parameters.
 fn prefill_value(p: &Parameter, raw: &[u8]) -> Option<String> {
-    match value_input_for(p)? {
-        ValueInput::Choice(_) => {
-            let leaf = leaf_of(p).ok()?;
-            let coded = scalar::read_param(raw, p)?;
-            // Show the matching option label; fall back to the raw number
-            // when the read value isn't one of the catalogued options.
-            let label = texttable_options(leaf)
-                .into_iter()
-                .find(|(_, c)| *c == coded)
-                .map(|(label, _)| label)
-                .unwrap_or_else(|| coded.to_string());
-            Some(label)
-        }
+    let input = value_input_for(p)?;
+    if let ValueInput::Hex = input {
+        let start = p.byte_position.unwrap_or(0) as usize;
+        return Some(raw.get(start..).map(hex_bytes).unwrap_or_default());
+    }
+    let leaf = leaf_of(p).ok()?;
+    let coded = scalar::read_param(raw, p)?;
+    Some(seed_for(&input, leaf, coded))
+}
+
+/// The edit-field text for a coded value: the option label for a Choice,
+/// the physical value for a LINEAR number, else the coded integer.
+fn seed_for(input: &ValueInput, leaf: &LeafDop, coded: u64) -> String {
+    match input {
+        ValueInput::Choice(_) => texttable_options(leaf)
+            .into_iter()
+            .find(|(_, c)| *c == coded)
+            .map(|(label, _)| label)
+            .unwrap_or_else(|| coded.to_string()),
         ValueInput::Number { .. } => {
-            let leaf = leaf_of(p).ok()?;
-            let coded = scalar::read_param(raw, p)?;
-            // A LINEAR formula displays the physical value; everything else
-            // shows the coded integer directly — which is what the encoder
-            // expects to receive back.
-            if leaf.compu_category == "LINEAR" {
-                if let Some(scale) = leaf.compu_scale.as_ref() {
-                    if let Some(phys) =
-                        crate::codec::apply_linear_formula(&scale.formula, coded as f64)
-                    {
-                        return Some(phys.to_string());
-                    }
+            let physical = match (leaf.compu_category.as_str(), &leaf.compu_scale) {
+                ("LINEAR", Some(scale)) => {
+                    crate::codec::apply_linear_formula(&scale.formula, coded as f64)
                 }
-            }
-            Some(coded.to_string())
+                _ => None,
+            };
+            physical.map_or_else(|| coded.to_string(), |v| v.to_string())
         }
-        ValueInput::Hex => {
-            let start = p.byte_position.unwrap_or(0) as usize;
-            if start >= raw.len() {
-                return Some(String::new());
-            }
-            Some(hex_bytes(&raw[start..]))
-        }
+        ValueInput::Hex => hex_bytes(&coded.to_be_bytes()),
     }
 }
 
@@ -507,9 +497,6 @@ mod tests {
     use serde_json::{json, Value};
 
     // ─── Fixture builders ───────────────────────────────────────────────────
-    //
-    // The tests differ in a handful of DOP fields; spelling out the whole tree
-    // each time buried what each one was actually about.
 
     /// A fixed-width `STANDARD-LENGTH-TYPE` IDENTICAL leaf.
     fn int(bits: u32) -> Value {
@@ -705,11 +692,8 @@ mod tests {
 
     #[test]
     fn encode_bytefield_texttable_offers_every_option() {
-        // The 24-bit "VW Common Control State" Output-Test shape: an
-        // `A_BYTEFIELD` TEXTTABLE whose coded values are hex *strings*
-        // (`bytes_hex` output — no `0x` prefix).  Both options must be
-        // offered, and "FFFFFF" must round-trip — a decimal-only string parse
-        // silently drops it, leaving an OFF-only dropdown.
+        // An `A_BYTEFIELD` TEXTTABLE carries its coded values as bare hex
+        // strings (`bytes_hex`); both options must be offered and round-trip.
         let s = structure(
             Some(3),
             vec![param(
@@ -783,6 +767,24 @@ mod tests {
     }
 
     // ─── Pre-fill ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn prefill_defaults_resolves_hex_string_default() {
+        // The extractor emits `bytes_hex` for a byte-field constant; the
+        // seed must be the coded integer the numeric field will parse back.
+        let s = structure(
+            Some(1),
+            vec![with(
+                param("x", "VALUE", 0, 0, int(8)),
+                "default_value",
+                scalar_value("A_BYTEFIELD", json!("FF")),
+            )],
+        );
+        let seeded = prefill_defaults(&s);
+        assert_eq!(seeded.get(&0).map(String::as_str), Some("255"));
+        let encoded = encode_option_record(&s, &seeded).unwrap().unwrap();
+        assert_eq!(encoded, vec![0xFF]);
+    }
 
     #[test]
     fn prefill_defaults_seeds_single_option_texttable() {

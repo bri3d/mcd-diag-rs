@@ -1,12 +1,5 @@
 //! mcd-diag-gui — iced 0.14 GUI for MCD-driven UDS diagnostics.
 //!
-//! Workflow:
-//! 1. Pick the on-disk `MCD_Data_Output/` root.
-//! 2. Pick a platform (VW37X / AU37X / …) and a BV (`BV_EnginContrModul1UDS`).
-//! 3. Connect via panda / fake / J2534.
-//! 4. Browse identification, DIDs, DTCs, adaptations, coding, basic settings,
-//!    and output tests.
-//!
 //! Module layout: `state` (the model) + `message` + `update` (the reducer);
 //! `view` (shell) + `widgets` (shared scaffolding) + `tabs::*` (per-tab view +
 //! ops); `connect`, `fingerprint`, `transport` for cross-tab concerns.
@@ -26,7 +19,7 @@ mod view;
 mod widgets;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use iced::{Element, Subscription, Task};
 use mcd_db::McdIndex;
@@ -80,15 +73,7 @@ fn boot() -> (State, Task<Message>) {
     let Some(zip) = detect_data_zip() else {
         return (state, Task::none());
     };
-    let task = Task::future(async move {
-        let result = tokio::task::spawn_blocking(move || McdIndex::open_zip(&zip))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r.map_err(|e| e.to_string()))
-            .map(Arc::new);
-        Message::IndexLoaded(result)
-    });
-    (state, task)
+    (state, update::load_index(move || McdIndex::open_zip(&zip)))
 }
 
 /// Look for `MCD_Data_Output.zip` next to the executable (the shipped

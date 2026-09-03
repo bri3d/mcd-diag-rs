@@ -10,12 +10,10 @@
 //!    back to the seed's byte width (wrapping, i.e. modulo `2^(8·len)`).
 //! 3. `27 04` sendKey — the computed key.
 //!
-//! A login unlock is bound to the diagnostic session, and every transport
-//! command opens its own session (see `transport`), so the unlock cannot
-//! persist between commands. Instead the validated code is remembered in
-//! [`State::login`](crate::state::State::login) and the handshake is re-run
-//! inside the same session as each adaptation/coding write and basic-setting
-//! routine start.
+//! The unlock is session-scoped and the actor may silently re-open the
+//! session (see `SessionKeeper` in `transport`), so the validated code is
+//! kept in [`State::login`](crate::state::State::login) and the handshake is
+//! re-run inside every protected command.
 
 use iced::Task;
 
@@ -28,12 +26,7 @@ pub const SEED_LEVEL: u8 = 0x03;
 /// `0x27` sendKey sub-function — the even pair of [`SEED_LEVEL`].
 pub const KEY_LEVEL: u8 = 0x04;
 
-/// Compute the SecurityAccess key: `seed + code`.
-///
-/// The seed is interpreted as a big-endian unsigned integer; the numeric
-/// login code is added; the sum is serialised back to the seed's byte width.
-/// The addition wraps (the result is `(seed + code) mod 2^(8·seed.len()))`),
-/// which is what carry-out of the top byte means for a fixed-width key.
+/// `seed + code`, big-endian, wrapping at the seed's byte width.
 pub fn compute_key(seed: &[u8], code: u32) -> Vec<u8> {
     let mut seed_val: u128 = 0;
     for &b in seed {
@@ -57,6 +50,14 @@ pub fn parse_login_code(s: &str) -> Result<u32, String> {
         .map_err(|_| format!("'{t}' is not a valid numeric login code"))
 }
 
+/// `"security login (code N), "` for a log line or confirmation prompt when a
+/// login will precede the operation, else empty.
+pub fn login_note(login: Option<u32>) -> String {
+    login.map_or_else(String::new, |code| {
+        format!("security login (code {code}), ")
+    })
+}
+
 // ─── GUI ops ────────────────────────────────────────────────────────────────
 
 /// "Log in" pressed — validate the code field, then run the 0x27 handshake
@@ -70,9 +71,8 @@ pub fn login(state: &mut State) -> Task<Message> {
             return Task::none();
         }
     };
-    let Some(handle) = state.session_handle.clone() else {
+    let Some(handle) = state.handle_or_log("Security login") else {
         state.login = LoginState::Failed("not connected".into());
-        state.log("Security login blocked: not connected");
         return Task::none();
     };
     state.status = Status::LOGGING_IN;
@@ -92,17 +92,18 @@ pub fn handle_login_result(
     code: u32,
     result: Result<(), String>,
 ) -> Task<Message> {
-    state.status = Status::Connected;
     match result {
         Ok(()) => {
+            state.status = Status::Connected;
             state.login = LoginState::Active(code);
             state.log(format!(
                 "Security login OK — code {code} accepted; it will be re-sent with each write"
             ));
         }
         Err(e) => {
-            state.login = LoginState::Failed(e.clone());
             state.log(format!("Security login failed: {e}"));
+            state.login = LoginState::Failed(e.clone());
+            state.status = Status::Error(e);
         }
     }
     Task::none()

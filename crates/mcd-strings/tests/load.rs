@@ -1,5 +1,5 @@
-//! Phase 1 validation — load each platform's string pools and sanity-check
-//! the counts. `#[ignore]`d because it depends on the external `Input` tree:
+//! Load each platform's string pools and sanity-check the counts.
+//! `#[ignore]`d: depends on the external `Input` tree.
 //!
 //! ```text
 //! cargo test -p mcd-strings --test load -- --ignored --nocapture

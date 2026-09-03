@@ -6,25 +6,12 @@
 use mcd_objects::Value;
 use serde_json::{Map, Number, Value as J};
 
-use crate::error::{ExtractError, Result};
+use crate::error::Result;
+pub(super) use crate::traverse::{field, perr, req};
 
 pub(super) type JMap = Map<String, J>;
 
-pub(super) fn perr(msg: impl Into<String>) -> ExtractError {
-    ExtractError::parse(msg.into())
-}
-
 // ─── Value accessors ────────────────────────────────────────────────────────
-
-/// Optional field (`dop.get('key')`).
-pub(super) fn field<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
-    v.as_obj().and_then(|o| o.get(key))
-}
-
-/// Required field (`dop['key']`).
-pub(super) fn req<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
-    field(v, key).ok_or_else(|| perr(format!("missing field '{key}'")))
-}
 
 pub(super) fn has(v: &Value, key: &str) -> bool {
     v.as_obj().is_some_and(|o| o.contains(key))
@@ -45,7 +32,7 @@ pub(super) fn req_int(v: &Value, key: &str) -> Result<i64> {
 // ─── Value → JSON ───────────────────────────────────────────────────────────
 
 /// Uppercase, separator-free hex.
-pub(super) fn bytes_hex(b: &[u8]) -> String {
+pub(crate) fn bytes_hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02X}")).collect()
 }
 

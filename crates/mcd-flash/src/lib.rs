@@ -20,6 +20,7 @@
 //! ```
 
 mod alfid;
+mod be;
 mod container;
 mod error;
 mod exec;

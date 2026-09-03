@@ -4,7 +4,7 @@
 //! Workflow:
 //! 1. Pick the MCD input directory (the folder holding `AU37X`, `VW38X`, …
 //!    pool directories — or a single platform dir).
-//! 2. Optionally pick a `TRANSLATEDTEXT.csv` so DTC long names are translated.
+//! 2. Optionally pick a `TRANSLATEDTEXT.csv` for ODIS display names.
 //! 3. Pick an output directory.
 //! 4. Tick which ZIPs to build: postcard, JSON, or both.
 //! 5. Click **Build** — the worker thread runs `mcd_extract::run_extract`
@@ -146,22 +146,9 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
         Message::McdInputChanged(s) => state.mcd_input = s,
         Message::BrowseMcdInput => {
-            return Task::perform(
-                async {
-                    rfd::AsyncFileDialog::new()
-                        .set_title("Pick the MCD Projects directory")
-                        .pick_folder()
-                        .await
-                        .map(|h| h.path().to_path_buf())
-                },
-                Message::McdInputPicked,
-            );
+            return pick_folder("Pick the MCD Projects directory", Message::McdInputPicked);
         }
-        Message::McdInputPicked(p) => {
-            if let Some(p) = p {
-                state.mcd_input = p.to_string_lossy().into_owned();
-            }
-        }
+        Message::McdInputPicked(p) => set_path(&mut state.mcd_input, p),
 
         Message::TranslationsChanged(s) => state.translations = s,
         Message::BrowseTranslations => {
@@ -177,30 +164,13 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 Message::TranslationsPicked,
             );
         }
-        Message::TranslationsPicked(p) => {
-            if let Some(p) = p {
-                state.translations = p.to_string_lossy().into_owned();
-            }
-        }
+        Message::TranslationsPicked(p) => set_path(&mut state.translations, p),
 
         Message::OutDirChanged(s) => state.out_dir = s,
         Message::BrowseOutDir => {
-            return Task::perform(
-                async {
-                    rfd::AsyncFileDialog::new()
-                        .set_title("Pick the output directory")
-                        .pick_folder()
-                        .await
-                        .map(|h| h.path().to_path_buf())
-                },
-                Message::OutDirPicked,
-            );
+            return pick_folder("Pick the output directory", Message::OutDirPicked);
         }
-        Message::OutDirPicked(p) => {
-            if let Some(p) = p {
-                state.out_dir = p.to_string_lossy().into_owned();
-            }
-        }
+        Message::OutDirPicked(p) => set_path(&mut state.out_dir, p),
 
         Message::TogglePostcard(b) => state.build_postcard = b,
         Message::ToggleJson(b) => state.build_json = b,
@@ -239,9 +209,6 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 opts.json
             ));
 
-            // Spawn the worker on a background thread; it emits JobMsg
-            // updates which Iced will deliver as Message::Job(...) via the
-            // streaming Task below.
             let stream = build::spawn(opts);
             return Task::stream(stream).map(Message::Job);
         }
@@ -267,6 +234,27 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::ClearLog => state.log.clear(),
     }
     Task::none()
+}
+
+/// Open a folder picker; the chosen path (or `None`) becomes `wrap`'s message.
+fn pick_folder(title: &'static str, wrap: fn(Option<PathBuf>) -> Message) -> Task<Message> {
+    Task::perform(
+        async move {
+            rfd::AsyncFileDialog::new()
+                .set_title(title)
+                .pick_folder()
+                .await
+                .map(|h| h.path().to_path_buf())
+        },
+        wrap,
+    )
+}
+
+/// Store a picked path in a text field; a cancelled dialog leaves it alone.
+fn set_path(field: &mut String, picked: Option<PathBuf>) {
+    if let Some(p) = picked {
+        *field = p.to_string_lossy().into_owned();
+    }
 }
 
 // ───────────────────────────────── view ──────────────────────────────────────
@@ -316,13 +304,9 @@ fn view(state: &State) -> Element<'_, Message> {
     .spacing(20)
     .align_y(Alignment::Center);
 
-    let build_btn = if state.ready_to_build() {
-        button(text("Build ZIP(s)").size(16))
-            .padding(Padding::from([6, 16]))
-            .on_press(Message::Build)
-    } else {
-        button(text("Build ZIP(s)").size(16)).padding(Padding::from([6, 16]))
-    };
+    let build_btn = button(text("Build ZIP(s)").size(16))
+        .padding(Padding::from([6, 16]))
+        .on_press_maybe(state.ready_to_build().then_some(Message::Build));
 
     let action_row = row![toggles, space::horizontal(), build_btn,]
         .spacing(20)

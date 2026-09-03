@@ -1,8 +1,7 @@
 //! The dynamic value tree produced by the object loaders.
 //!
-//! The loaders produce a dynamically-typed `dict`/`list`-shaped tree. `Object`
-//! is an *insertion-ordered* map — field order is significant and is preserved
-//! in the `printer` debug output.
+//! `Object` is insertion-ordered: field order is significant and the
+//! `printer` output preserves it.
 
 /// A parsed value: scalar, byte blob, list, or ordered object.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,7 +16,18 @@ pub enum Value {
     Obj(Object),
 }
 
-/// An insertion-ordered string-keyed map (a Python `dict`).
+/// Builds an [`Object`] inline; values are evaluated in field order, so
+/// stream reads inside it happen in the order written.
+macro_rules! obj {
+    ($($key:literal : $val:expr),* $(,)?) => {{
+        let mut o = $crate::value::Object::new();
+        $( o.set($key, $val); )*
+        o
+    }};
+}
+pub(crate) use obj;
+
+/// Insertion-ordered string-keyed map.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Object {
     fields: Vec<(String, Value)>,
@@ -28,8 +38,7 @@ impl Object {
         Object::default()
     }
 
-    /// Insert `key`, or update it in place if already present (Python `dict`
-    /// assignment semantics — an existing key keeps its position).
+    /// Insert, or overwrite in place keeping the key's position.
     pub fn set(&mut self, key: &str, val: impl Into<Value>) {
         let val = val.into();
         match self.fields.iter_mut().find(|(k, _)| k == key) {
@@ -43,7 +52,7 @@ impl Object {
         self.fields.insert(0, (key.to_string(), val.into()));
     }
 
-    /// Merge every field of `other` (Python `dict.update`).
+    /// Merge `other`'s fields.
     pub fn extend(&mut self, other: Object) {
         for (k, v) in other.fields {
             self.set(&k, v);

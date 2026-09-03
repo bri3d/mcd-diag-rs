@@ -7,12 +7,8 @@
 
 use mcd_flash::{BlockType, FlashContainer, SpecVersion};
 
-/// Legacy layout: 3-byte ALFID, no SDGs, separate DRIVER / ERASE / DATA blocks.
-const LEGACY: &str = include_str!("fixtures/legacy.odx");
-
-/// Modern layout: 2-byte ALFID, spec-version SDGs, FLASH_DATA blocks carrying
-/// a logical block index.
-const MODERN: &str = include_str!("fixtures/modern.odx");
+mod common;
+use common::{LEGACY, MODERN};
 
 #[test]
 fn legacy_container() {
@@ -36,7 +32,7 @@ fn legacy_container() {
     assert_eq!(alfids.download.address_bytes, 1);
     assert_eq!(alfids.download.length_bytes, 4);
     assert_eq!(alfids.check.address_bytes, 1);
-    assert!(!alfids.check_memory_is_v20());
+    assert!(alfids.effective_version < SpecVersion::V2_0_0);
 
     // Trailing spaces are trimmed so idents compare against a live read.
     assert_eq!(
@@ -61,8 +57,6 @@ fn legacy_container() {
 
     let data = mem.payload_of(blocks[2]).unwrap();
     assert_eq!(data.data_format_identifier(), 0xAA);
-    assert_eq!(data.compression_type(), 0x0A);
-    assert_eq!(data.encryption_type(), 0x0A);
     assert_eq!(data.data.len(), 8);
     assert_eq!(
         mem.payload_of(blocks[0]).unwrap().data_format_identifier(),
@@ -98,7 +92,7 @@ fn modern_container() {
     assert_eq!(alfids.download.address_bytes, 1);
     assert_eq!(alfids.download.length_bytes, 4);
     assert_eq!(alfids.check, mcd_flash::FormatId::default());
-    assert!(alfids.check_memory_is_v20());
+    assert!(alfids.effective_version >= SpecVersion::V2_0_0);
 
     let blocks = mem.blocks_of(session).unwrap();
     assert_eq!(blocks[0].block_type, BlockType::FlashData);

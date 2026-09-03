@@ -7,8 +7,7 @@
 //!
 //! [`Pool`] is the entry point: `Pool::open` parses the index and reads the
 //! `.db` blob, after which [`Pool::object`] / [`Pool::objects`] yield
-//! decompressed object bytes. The [`KeyFile`] parser is pure Rust — no FFI,
-//! no global state — so pools can be opened concurrently.
+//! decompressed object bytes. No global state; pools open concurrently.
 
 mod error;
 mod keyfile;

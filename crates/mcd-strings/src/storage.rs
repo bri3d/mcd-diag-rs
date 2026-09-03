@@ -11,9 +11,9 @@ use std::path::Path;
 
 use flate2::read::GzDecoder;
 
-use crate::cp1252;
 use crate::error::{Result, StringError};
-use crate::hash::djb2_ascii;
+use crate::hash::{djb2_ascii, finish};
+use crate::{cp1252, utf16le};
 
 /// The resolved ASCII and Unicode string tables for one project.
 pub struct StringStorage {
@@ -35,15 +35,6 @@ impl StringStorage {
             true,
         )?;
         Ok(StringStorage { ascii, unicode })
-    }
-
-    /// An empty storage — useful for tests and for objects that carry no
-    /// pooled strings.
-    pub fn empty() -> StringStorage {
-        StringStorage {
-            ascii: HashMap::new(),
-            unicode: HashMap::new(),
-        }
     }
 
     pub fn ascii(&self, hash: u32) -> Option<&str> {
@@ -76,12 +67,7 @@ impl StringStorage {
             match self.ascii.get(&h) {
                 None => return h,
                 Some(s) if s == name => return h,
-                Some(_) => {
-                    h = h.wrapping_add(11) & 0x7FFF_FFFF;
-                    if h == 0 {
-                        h = 5;
-                    }
-                }
+                Some(_) => h = finish(h.wrapping_add(11)),
             }
         }
     }
@@ -147,13 +133,7 @@ fn parse_tdb(idx: &[u8], data: &[u8], unicode: bool) -> Result<HashMap<u32, Stri
                 ),
             })?;
         let s = if unicode {
-            let units: Vec<u16> = chars
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                .collect();
-            String::from_utf16_lossy(&units)
+            utf16le::decode(chars)
         } else {
             cp1252::decode(chars)
         };

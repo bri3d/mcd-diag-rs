@@ -161,6 +161,13 @@ impl RecordKind {
             Self::Coding => "Coding",
         }
     }
+
+    pub fn reading_status(self) -> Status {
+        match self {
+            Self::Adapt => Status::READING_ADAPT,
+            Self::Coding => Status::READING_CODING,
+        }
+    }
 }
 
 // ─── Browsable catalogs ─────────────────────────────────────────────────────
@@ -185,11 +192,13 @@ pub struct ListTab {
     /// Identifier of the selected entry — a DID, RID or IO-control id.
     pub selected: Option<u32>,
     /// Rows decoded from the last read.
-    pub decode: Vec<mcd_db::codec::DecodedRow>,
+    pub decoded: Vec<mcd_db::codec::DecodedRow>,
     /// Raw payload of the last read, as received.
-    pub decode_raw: Option<Vec<u8>>,
+    pub raw: Option<Vec<u8>>,
     /// Edited values for the selection's editable parameters, keyed by
-    /// parameter index within its structure.
+    /// parameter index within its structure. Seeded by `prefill_inputs`
+    /// (from a read) or `prefill_defaults` (from the database, for
+    /// fresh-send requests).
     pub inputs: BTreeMap<usize, String>,
 }
 
@@ -199,8 +208,8 @@ impl ListTab {
     /// nothing against a different structure.
     pub fn select(&mut self, id: u32) {
         self.selected = Some(id);
-        self.decode.clear();
-        self.decode_raw = None;
+        self.decoded.clear();
+        self.raw = None;
         self.inputs.clear();
     }
 }
@@ -251,13 +260,15 @@ pub enum DtcFilter {
 
 impl DtcFilter {
     /// `testFailed` — the most recent self-test failed.
-    const TEST_FAILED: u8 = 0x01;
+    pub const TEST_FAILED: u8 = 0x01;
+    /// `pendingDTC` — failed this or the previous cycle, not yet confirmed.
+    pub const PENDING: u8 = 0x04;
     /// `confirmedDTC` — the fault is stored in the ECU's fault memory.
-    const CONFIRMED: u8 = 0x08;
+    pub const CONFIRMED: u8 = 0x08;
     /// `warningIndicatorRequested` — the DTC is requesting the MIL.
-    const WARNING_INDICATOR: u8 = 0x80;
+    pub const WARNING_INDICATOR: u8 = 0x80;
     /// A DTC counts as "active" if it is stored or currently failing.
-    const ACTIVE: u8 = Self::TEST_FAILED | Self::CONFIRMED;
+    pub const ACTIVE: u8 = Self::TEST_FAILED | Self::CONFIRMED;
 
     pub const ALL: [Self; 4] = [Self::All, Self::ActiveOrMil, Self::Active, Self::Mil];
 
@@ -352,11 +363,7 @@ pub struct State {
     /// Blank leaves the ECU's value. Applied at connect.
     pub stmin_input: String,
     pub fake_path: String,
-    /// DoIP entity host — typed, or filled in by picking a discovered entity.
-    pub doip_host: String,
-    /// Entities from the last UDP discovery sweep.
-    pub doip_entities: Vec<DoIpEntity>,
-    pub doip_scanning: bool,
+    pub doip: DoIpForm,
 
     /// Live transport session, present once a connect succeeds. Every
     /// subsequent UDS op clones this handle and sends the actor a command
@@ -401,16 +408,8 @@ pub struct State {
     pub login: LoginState,
     /// A write staged by "Write…" and awaiting the explicit confirmation.
     pub write_confirm: Option<WriteConfirm>,
-    /// Index into [`EcuSession::clears`] of a functional clear staged by the
-    /// DTC tab, awaiting confirmation.
-    pub clear_confirm: Option<usize>,
 
-    // DTC freeze-frame snapshots, keyed by 24-bit DTC.
-    pub freeze_frames_for_dtc: BTreeMap<u32, FreezeFrameSnapshot>,
-    /// Tracks which DTC's snapshot is currently being fetched.
-    pub freeze_frame_fetch: Option<u32>,
-    /// Status filter applied to the DTC list view.
-    pub dtc_filter: DtcFilter,
+    pub dtc: DtcTab,
 
     /// Most recently observed live status of the selected routine.
     pub routine_run_state: RoutineRunState,
@@ -420,32 +419,63 @@ pub struct State {
     /// Live lifecycle of the selected output test.
     pub ot_run_state: OutputTestRunState,
 
-    // Installation list
-    /// Raw `0x22` payloads from the last read, keyed by DID.
-    pub install_raw: BTreeMap<u16, Vec<u8>>,
-    /// Joined rows, one per node, rebuilt after each read.
-    pub install_rows: Vec<InstallationRow>,
-    /// Show every node the database knows, not just the installed ones.
-    pub install_show_all: bool,
+    pub install: InstallTab,
+    pub flash: FlashTab,
+}
 
-    // Flash
+/// DoIP fields of the setup panel.
+#[derive(Default)]
+pub struct DoIpForm {
+    /// Entity host — typed, or filled in by picking a discovered entity.
+    pub host: String,
+    /// Entities from the last UDP discovery sweep.
+    pub entities: Vec<DoIpEntity>,
+    pub scanning: bool,
+}
+
+/// DTC tab state beyond the list itself (which lives in `EcuSession::dtcs`).
+#[derive(Default)]
+pub struct DtcTab {
+    /// Freeze-frame snapshots, keyed by 24-bit DTC.
+    pub freeze_frames: BTreeMap<u32, FreezeFrameSnapshot>,
+    /// Status filter applied to the list view.
+    pub filter: DtcFilter,
+    /// Index into [`EcuSession::clears`] of a functional clear awaiting
+    /// confirmation.
+    pub clear_confirm: Option<usize>,
+}
+
+/// Installation List tab state.
+#[derive(Default)]
+pub struct InstallTab {
+    /// Raw `0x22` payloads from the last read, keyed by DID.
+    pub raw: BTreeMap<u16, Vec<u8>>,
+    /// Joined rows, one per node, rebuilt after each read.
+    pub rows: Vec<InstallationRow>,
+    /// Show every node the database knows, not just the installed ones.
+    pub show_all: bool,
+}
+
+/// Flash tab state.
+#[derive(Default)]
+pub struct FlashTab {
     /// Path of the picked FRF / ODX.
-    pub flash_file: String,
-    /// Flash containers parsed out of that file, one per ODX-F container.
-    /// An FRF usually carries exactly one.
-    pub flash_candidates: Vec<FlashCandidate>,
-    /// Index into `flash_candidates` of the container to flash.
-    pub selected_flash: Option<usize>,
+    pub file: String,
+    /// Containers parsed out of that file, one per ODX-F container. An FRF
+    /// usually carries exactly one.
+    pub candidates: Vec<FlashCandidate>,
+    /// Index into `candidates` of the container to flash.
+    pub selected: Option<usize>,
     /// Why the last pick produced no usable container.
-    pub flash_load_error: Option<String>,
+    pub load_error: Option<String>,
     /// True while the picked file is being decrypted and parsed.
-    pub flash_loading: bool,
-    /// The [`ExecOptions`] gates the Flash tab exposes.
-    pub flash_options: FlashOptions,
+    pub loading: bool,
+    /// The [`ExecOptions`] gates the tab exposes.
+    pub options: FlashOptions,
     /// Set by "Flash…"; the confirm button is what starts the run.
-    pub flash_confirm: bool,
+    pub confirm: bool,
     /// Live progress of the running (or last) flash.
-    pub flash_run: FlashRunState,
+    pub run: FlashRunState,
 }
 
 /// One ODX-F flash container found in the picked file, reduced to its plan.
@@ -457,13 +487,8 @@ pub struct FlashCandidate {
     pub plan: FlashPlan,
 }
 
-/// The Flash tab's editable view of [`ExecOptions`].
-///
-/// The executor options are held as-is rather than mirrored field by field;
-/// only the SecurityAccess level needs a separate home, because the tab shows
-/// it as typed hex and must keep an unparseable entry to complain about. The
-/// transfer-size ceiling is left at the executor's default — it is negotiated
-/// down from `RequestDownload`'s answer anyway.
+/// [`ExecOptions`] as-is plus the SecurityAccess level as typed hex, kept
+/// separately so an unparseable entry can be reported.
 #[derive(Debug, Clone)]
 pub struct FlashOptions {
     pub exec: ExecOptions,
@@ -504,7 +529,7 @@ impl FlashOptions {
 ///
 /// Each variant names its label and the [`ExecOptions`] flag it drives, so
 /// adding a gate is one variant plus two match arms — the tab renders
-/// [`ALL`](FlashGate::ALL) and the reducer writes through [`flag_mut`].
+/// [`ALL`](FlashGate::ALL) and the reducer writes through `flag_mut`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlashGate {
     /// Read each `EXPECTED-IDENT` off the ECU and refuse a mismatch.
@@ -751,6 +776,93 @@ pub struct WriteConfirm {
 }
 
 impl State {
+    /// Drop everything that belongs to the previously connected module.
+    /// User preferences (filters, the show-all toggle, flash options and the
+    /// picked flashware path) survive.
+    pub fn reset_module_state(&mut self) {
+        for tab in [
+            &mut self.dids,
+            &mut self.adapts,
+            &mut self.coding,
+            &mut self.basic_settings,
+            &mut self.output_tests,
+            &mut self.installation,
+        ] {
+            *tab = ListTab::default();
+        }
+        self.login = LoginState::Idle;
+        self.write_confirm = None;
+        self.dtc = DtcTab {
+            filter: self.dtc.filter,
+            ..Default::default()
+        };
+        self.routine_run_state = RoutineRunState::default();
+        self.polling_rid = None;
+        self.ot_run_state = OutputTestRunState::default();
+        self.install = InstallTab {
+            show_all: self.install.show_all,
+            ..Default::default()
+        };
+        self.flash = FlashTab {
+            file: std::mem::take(&mut self.flash.file),
+            options: std::mem::take(&mut self.flash.options),
+            ..Default::default()
+        };
+    }
+
+    /// The live session handle, or log `"<what>: not connected"` and `None`.
+    pub fn handle_or_log(&mut self, what: &str) -> Option<crate::transport::SessionHandle> {
+        let handle = self.session_handle.clone();
+        if handle.is_none() {
+            self.log(format!("{what}: not connected"));
+        }
+        handle
+    }
+
+    /// Switch platform: rebuild the base-variant list and pick its default.
+    pub fn set_platform(&mut self, platform: String) {
+        self.base_variants = self
+            .index
+            .as_ref()
+            .and_then(|idx| idx.platforms.get(&platform))
+            .map(|pf| pf.base_variants.keys().cloned().collect())
+            .unwrap_or_default();
+        self.selected_platform = Some(platform);
+        self.selected_bv = default_base_variant(&self.base_variants);
+        self.sync_bv_combo();
+    }
+
+    /// Select an entry in a catalog, seeding whatever that catalog's detail
+    /// pane needs. Fresh-send requests (Basic Settings, Output Tests) start
+    /// from the database defaults rather than blank.
+    pub fn select_entry(&mut self, which: Catalog, id: u32) {
+        self.catalog_mut(which).select(id);
+        match which {
+            // A record write is staged against one selection.
+            Catalog::Adapts | Catalog::Coding => self.write_confirm = None,
+            Catalog::BasicSettings => {
+                self.basic_settings.inputs = self
+                    .selected_routine_def()
+                    .and_then(|r| r.request.as_ref())
+                    .map(mcd_db::encode::prefill_defaults)
+                    .unwrap_or_default();
+                // A poll in flight keeps its lifecycle.
+                if self.polling_rid.is_none() {
+                    self.routine_run_state = RoutineRunState::Idle;
+                }
+            }
+            Catalog::OutputTests => {
+                self.output_tests.inputs = self
+                    .selected_test_def()
+                    .and_then(|t| t.control_data.as_ref())
+                    .map(mcd_db::encode::prefill_defaults)
+                    .unwrap_or_default();
+                self.ot_run_state = OutputTestRunState::Idle;
+            }
+            Catalog::Dids | Catalog::Installation => {}
+        }
+    }
+
     /// The initial application state: [`Default`] with the workshop-code field
     /// pre-seeded ([`crate::fingerprint::DEFAULT_WORKSHOP_CODE`]) so the
     /// fingerprint write works without the user configuring anything.
@@ -823,7 +935,7 @@ impl State {
 
     /// The flash container the user picked, if any.
     pub fn selected_flash_candidate(&self) -> Option<&FlashCandidate> {
-        self.flash_candidates.get(self.selected_flash?)
+        self.flash.candidates.get(self.flash.selected?)
     }
 
     pub fn selected_test_def(&self) -> Option<&mcd_db::output_tests::OutputTest> {
@@ -894,8 +1006,8 @@ impl State {
     /// Re-join the last installation-list read against the catalog. Called
     /// after a read completes.
     pub fn rebuild_install_rows(&mut self) {
-        self.install_rows = match self.session.installation.as_ref() {
-            Some(catalog) => catalog.join(&self.install_raw, self.session.node_resolver.as_deref()),
+        self.install.rows = match self.session.installation.as_ref() {
+            Some(catalog) => catalog.join(&self.install.raw, self.session.node_resolver.as_deref()),
             None => Vec::new(),
         };
     }
@@ -907,7 +1019,7 @@ impl State {
             && match self.interface_kind {
                 // The only two kinds needing an address of their own.
                 InterfaceKind::Fake => !self.fake_path.trim().is_empty(),
-                InterfaceKind::DoIp => !self.doip_host.trim().is_empty(),
+                InterfaceKind::DoIp => !self.doip.host.trim().is_empty(),
                 _ => true,
             }
             && !self.status.is_busy()
@@ -957,13 +1069,8 @@ impl Status {
     }
 }
 
-/// The base variant to pre-select when a platform is chosen: the gateway,
-/// because it is the module that publishes the whole-vehicle installation
-/// list and so is the usual first stop. Only a default — the combo box stays
-/// free to pick anything else.
-///
-/// The UDS gateway is preferred over its TP2.0/KWP sibling, which carries
-/// only routing data (see the workspace guide, *KWP2000-on-CAN*).
+/// Pre-select the gateway (UDS flavour first — the KWP sibling is a routing
+/// stub): it publishes the whole-vehicle installation list.
 pub fn default_base_variant(base_variants: &[String]) -> Option<String> {
     let gateway = |b: &&String| b.starts_with("BV_Gatew");
     base_variants

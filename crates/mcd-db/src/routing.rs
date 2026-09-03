@@ -1,26 +1,17 @@
-//! Per-BV CAN addressing (txid / rxid), resolved from the pre-extracted
-//! `Routing/<platform>/routing.json` table.
-//!
-//! Each platform's `routing.json` lists every Base Variant's
-//! `(CP_CanPhysReqId, CP_CanRespUSDTId)` pair — see [`RoutingTable`].  The
-//! [`RoutingCache`] resolves a `(platform, bv)` pair to a [`CanAddresses`]
-//! exactly once per process, falling back to [`ECM_DEFAULTS`] when the table
-//! is missing or the BV isn't listed.
+//! Per-BV CAN addressing from `Routing/<platform>/routing.*`. The
+//! [`RoutingCache`] resolves each `(platform, bv)` once per process, falling
+//! back to [`ECM_DEFAULTS`] when the table is missing or the BV unlisted.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::hash::Hash;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::decode::{decode, DecodeError, POSTCARD_EXT};
+use crate::decode::{decode, POSTCARD_EXT};
 use crate::source::McdSource;
 
-// `CanAddresses` and `RoutingTable` are the on-disk schema — re-exported here
-// so the historical `crate::routing::*` / `mcd_db::*` paths keep
-// resolving; the types themselves live in the shared `mcd-schema` crate.
 pub use crate::model::{CanAddresses, DoIpAddressing, Protocol, RoutingTable};
 
-/// Hard-coded default for any BV missing from the routing table — the engine
-/// ECM addresses.  We warn when we fall back to this so the user sees it.
+/// Engine ECM addresses, used (with a warning) for any BV the table lacks.
 pub const ECM_DEFAULTS: CanAddresses = CanAddresses {
     tx: 0x7E0,
     rx: 0x7E8,
@@ -30,26 +21,8 @@ pub const ECM_DEFAULTS: CanAddresses = CanAddresses {
     func_tx: Some(0x700),
 };
 
-#[derive(Debug, thiserror::Error)]
-pub enum RoutingError {
-    #[error("I/O error reading {path}: {source}")]
-    Io {
-        path: String,
-        source: std::io::Error,
-    },
-    #[error("malformed routing table {path}: {source}")]
-    Parse { path: String, source: DecodeError },
-}
-
-/// Construct the routing-table path for a platform.
-///
-/// Layout: `<mcd_root>/Routing/<platform>/routing.json`.
-pub fn routing_json_path(mcd_root: &Path, platform: &str) -> PathBuf {
-    mcd_root.join("Routing").join(platform).join("routing.json")
-}
-
 /// Load a platform's routing table from a data source (loose dir or packed
-/// ZIP), preferring the binary form. `None` if absent or unparseable.
+/// ZIP), preferring the binary form. `None` (logged) if absent or unparseable.
 pub fn load_routing(source: &McdSource, platform: &str) -> Option<RoutingTable> {
     let rel = [
         format!("Routing/{platform}/routing.{POSTCARD_EXT}"),
@@ -58,35 +31,27 @@ pub fn load_routing(source: &McdSource, platform: &str) -> Option<RoutingTable> 
     .into_iter()
     .find(|r| source.file_exists(r))?;
     let bytes = source.read(&rel).ok()?;
-    decode::<RoutingTable>(&bytes, &rel).ok()
+    decode::<RoutingTable>(&bytes, &rel)
+        .inspect_err(|e| tracing::warn!(platform, "ignoring routing table: {e}"))
+        .ok()
 }
 
-/// Load a [`RoutingTable`] from a `routing.*` file (JSON or postcard).
-pub fn load_routing_table(path: &Path) -> Result<RoutingTable, RoutingError> {
-    let display = path.display().to_string();
-    let bytes = std::fs::read(path).map_err(|e| RoutingError::Io {
-        path: display.clone(),
-        source: e,
-    })?;
-    decode(&bytes, &display).map_err(|source| RoutingError::Parse {
-        path: display,
-        source,
-    })
+/// The shared `OnceLock` for `key`, created on first use.
+fn slot<K: Hash + Eq, V>(map: &Mutex<HashMap<K, Arc<OnceLock<V>>>>, key: K) -> Arc<OnceLock<V>> {
+    map.lock().unwrap().entry(key).or_default().clone()
 }
 
 // ─── Cache ──────────────────────────────────────────────────────────────────
 
-/// `(platform, bv)` → lazily-resolved addresses.  Each slot is its own
-/// `OnceLock` so resolution runs exactly once per BV even under concurrent
-/// connects, without holding the map lock across the lookup.
+/// `(platform, bv)` → lazily-resolved addresses. One `OnceLock` per slot, so
+/// concurrent connects resolve once without holding the map lock.
 type RoutingEntries = HashMap<(String, String), Arc<OnceLock<CanAddresses>>>;
 
 /// `platform` → lazily-loaded `Routing/<platform>/routing.json`, if present.
 /// `None` once loaded means the file was absent or unparseable.
 type TableEntries = HashMap<String, Arc<OnceLock<Option<RoutingTable>>>>;
 
-/// Process-wide cache of `(platform, bv) → CanAddresses`.  Populated on first
-/// connect for each BV, from the pre-extracted `Routing/` JSON.
+/// Process-wide cache of `(platform, bv) → CanAddresses`.
 #[derive(Default)]
 pub struct RoutingCache {
     entries: Mutex<RoutingEntries>,
@@ -98,17 +63,10 @@ impl RoutingCache {
         Self::default()
     }
 
-    /// Look up or resolve addresses for the given `(platform, bv)`.
-    ///
-    /// Reads the extracted `Routing/<platform>/routing.json`; on a miss we log
-    /// a warning and store [`ECM_DEFAULTS`] so we don't re-resolve on every
-    /// connect.
+    /// Addresses for `(platform, bv)`; a miss is logged and cached as
+    /// [`ECM_DEFAULTS`].
     pub fn get(&self, source: &McdSource, platform: &str, bv: &str) -> CanAddresses {
-        let key = (platform.to_string(), bv.to_string());
-        let slot = {
-            let mut entries = self.entries.lock().unwrap();
-            entries.entry(key).or_default().clone()
-        };
+        let slot = slot(&self.entries, (platform.to_string(), bv.to_string()));
         *slot.get_or_init(|| {
             if let Some(addr) = self.table_lookup(source, platform, bv) {
                 tracing::info!(
@@ -129,34 +87,11 @@ impl RoutingCache {
         })
     }
 
-    /// Look `bv` up in the platform's routing table, loading and caching the
-    /// JSON on first use.  Returns `None` when the file is absent or the BV
-    /// isn't listed — both legitimate fall-through cases.
+    /// `bv`'s entry in the platform table, loaded on first use. `None` when
+    /// the file is absent or the BV unlisted.
     fn table_lookup(&self, source: &McdSource, platform: &str, bv: &str) -> Option<CanAddresses> {
-        let slot = {
-            let mut tables = self.tables.lock().unwrap();
-            tables.entry(platform.to_string()).or_default().clone()
-        };
-        let table = slot.get_or_init(|| {
-            // Prefer the packed binary table; fall back to JSON in a loose
-            // `mcd-extract` output directory.
-            let rel = [
-                format!("Routing/{platform}/routing.{POSTCARD_EXT}"),
-                format!("Routing/{platform}/routing.json"),
-            ]
-            .into_iter()
-            .find(|r| source.file_exists(r))?;
-            match source.read(&rel) {
-                Ok(bytes) => match decode::<RoutingTable>(&bytes, &rel) {
-                    Ok(t) => Some(t),
-                    Err(e) => {
-                        tracing::warn!(platform, "ignoring routing table: {e}");
-                        None
-                    }
-                },
-                Err(_) => None,
-            }
-        });
+        let slot = slot(&self.tables, platform.to_string());
+        let table = slot.get_or_init(|| load_routing(source, platform));
         table.as_ref()?.addresses.get(bv).copied()
     }
 }

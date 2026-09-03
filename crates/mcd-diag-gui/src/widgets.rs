@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use iced::widget::{
-    button, column, container, pane_grid, pick_list, row, scrollable, text, text_input, tooltip,
-    Column,
+    button, column, container, pane_grid, pick_list, row, rule, scrollable, text, text_input,
+    tooltip, Column,
 };
 use iced::{Alignment, Element, Length};
 
@@ -65,6 +65,11 @@ impl ListEntry {
 
     pub fn selected(mut self, yes: bool) -> ListEntry {
         self.selected = yes;
+        self
+    }
+
+    pub fn hint(mut self, hint: String) -> ListEntry {
+        self.hint = hint;
         self
     }
 
@@ -138,10 +143,7 @@ pub fn list_pane<'a>(
     if shown == 0 {
         col = col.push(text(empty.to_string()).size(12));
     }
-    scrollable(col)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    fill_scroll(col)
 }
 
 /// Filter row + draggable list/detail `pane_grid`. The `build_*` closures are
@@ -162,12 +164,69 @@ pub fn list_detail_tab<'a>(
     })
     .on_resize(8, Message::PaneResized)
     .spacing(8)
-    // Fills, like every other tab root: the shell hands the body whatever is
-    // left after the status bar and the log pane, so a taller window shows
-    // more rows instead of empty space.
     .height(Length::Fill);
 
     column![filter, grid].spacing(6).height(Length::Fill).into()
+}
+
+/// A detail pane's heading: `0xNNNN — name`, an optional second line
+/// (description or long name, HTML stripped), then a rule.
+pub fn detail_header<'a>(id: u32, name: &str, subtitle: Option<&str>) -> Element<'a, Message> {
+    let mut col = Column::new()
+        .spacing(3)
+        .push(text(format!("0x{id:04X} — {name}")).size(16));
+    if let Some(sub) = subtitle.filter(|s| !s.is_empty()) {
+        col = col.push(text(strip_html(sub)).size(12));
+    }
+    col.push(rule::horizontal(1)).into()
+}
+
+/// The raw bytes of the last read (when any) over the decoded rows, or the
+/// "click Read" placeholder.
+pub fn raw_and_decoded<'a>(raw: Option<&[u8]>, rows: &'a [DecodedRow]) -> Element<'a, Message> {
+    let mut col = Column::new().spacing(3);
+    if let Some(raw) = raw {
+        col = col.push(
+            text(format!(
+                "Raw ({} bytes): {}",
+                raw.len(),
+                encode::hex_bytes(raw)
+            ))
+            .size(12),
+        );
+    }
+    col = col.push(rule::horizontal(1));
+    if rows.is_empty() {
+        col.push(text("(no live read yet — click Read)").size(12))
+    } else {
+        col.push(decoded_table(rows, 12.0))
+    }
+    .into()
+}
+
+/// A tab root: the column, scrollable, filling the pane both ways.
+pub fn fill_scroll<'a>(col: Column<'a, Message>) -> Element<'a, Message> {
+    scrollable(col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// Encode a request's option record from the current inputs for preview.
+/// `render` gets the bytes (`None` when the record is empty or absent) and
+/// produces the hint; an unfilled input yields `(false, reason)`.
+pub fn option_preview(
+    structure: Option<&Structure>,
+    inputs: &BTreeMap<usize, String>,
+    render: impl Fn(Option<&[u8]>) -> String,
+) -> (bool, String) {
+    let Some(structure) = structure else {
+        return (true, render(None));
+    };
+    match encode::encode_option_record(structure, inputs) {
+        Ok(bytes) => (true, render(bytes.as_deref().filter(|b| !b.is_empty()))),
+        Err(e) => (false, format!("needs user input: {e}")),
+    }
 }
 
 /// Build one input-widget row per editable parameter of `structure`. Shared by

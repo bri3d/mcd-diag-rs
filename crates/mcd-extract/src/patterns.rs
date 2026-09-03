@@ -44,12 +44,9 @@ pub fn extract_variant(project: &Project, job: &VariantJob) -> Result<Option<Sec
                 Some("DS_ReadDataByIdentSubsySpeciDiagnSpeciPartNumbe") => {
                     subsystem_part_number = to_json(req(param, "expected_value_string")?);
                 }
-                // A TesterPresent leg only asserts that the ECU answers at
-                // all — it carries no identifying value. Patterns on some
-                // China-market variants (VWC31CM) pair it with the ODX ident
-                // reads; skipping it keeps those legs. A pattern left with no
-                // identifier never matches, which `match_variant` guarantees
-                // by excluding empty identifiers on both sides.
+                // TesterPresent legs assert presence only, no value; keep
+                // the pattern (VWC31CM pairs them with ident reads).
+                // match_variant never matches an empty identifier.
                 Some("DiagnServi_TestePrese") => {}
                 // KWP2000 variant identification — not a UDS pattern.
                 Some("MB_Identification_Read")

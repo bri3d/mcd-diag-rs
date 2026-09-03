@@ -6,19 +6,12 @@ use std::sync::Arc;
 
 use iced::widget::pane_grid;
 
-use mcd_db::basic_settings::BasicSettingsFile;
-use mcd_db::freezeframe::FreezeFrameCatalog;
 use mcd_db::index::McdIndex;
-use mcd_db::installation::{InstallationCatalog, NodeResolver};
-use mcd_db::model::DidDef;
-use mcd_db::mwb::Mwb;
-use mcd_db::output_tests::OutputTestsFile;
-use mcd_db::services::ClearRequest;
 use mcd_flash::Progress;
-use mcd_schema::ServicesFile;
 
 use crate::state::{
-    Catalog, DoIpEntity, DtcFilter, FlashCandidate, FlashGate, InterfaceKind, RecordKind, Tab,
+    Catalog, DoIpEntity, DtcFilter, EcuSession, FlashCandidate, FlashGate, InterfaceKind,
+    RecordKind, Tab,
 };
 
 #[derive(Debug, Clone)]
@@ -43,7 +36,9 @@ pub enum Message {
     DoIpEntityChosen(DoIpEntity),
 
     Connect,
-    ConnectResult(Result<ConnectOutcome, String>),
+    /// The transport is up, identification is read and the variant's
+    /// database files are loaded.
+    ConnectResult(Result<EcuSession, String>),
 
     TabChanged(Tab),
 
@@ -60,7 +55,7 @@ pub enum Message {
     InputChanged(Catalog, usize, String),
 
     ReadDid(u16),
-    DidReadResult(Result<DidReadOutcome, String>),
+    DidReadResult(Result<ReadOutcome, String>),
 
     ReadDtcs,
     DtcReadResult(Result<Vec<RawDtcEntry>, String>),
@@ -78,11 +73,12 @@ pub enum Message {
         reconnect: bool,
     },
 
-    ReadAdapt(u32),
-    AdaptReadResult(Result<RecordReadOutcome, String>),
-
-    ReadCoding(u32),
-    CodingReadResult(Result<RecordReadOutcome, String>),
+    /// Read one Adaptation / Coding record (UDS 0x22).
+    ReadRecord(RecordKind, u32),
+    RecordReadResult {
+        kind: RecordKind,
+        result: Result<ReadOutcome, String>,
+    },
 
     // ── SecurityAccess login ──
     /// The numeric SecurityAccess login-code field changed.
@@ -174,34 +170,9 @@ pub enum Message {
     ShowLogToggled(bool),
 }
 
-/// Result of connecting + reading identification, plus the MCD database
-/// files loaded for the detected variant.
+/// A `0x22` read: `did` routes the payload back to the entry it was for.
 #[derive(Debug, Clone)]
-pub struct ConnectOutcome {
-    pub identification: BTreeMap<String, String>,
-    pub detected_ev: Option<String>,
-    pub mwb: Arc<Mwb>,
-    pub basic_settings: Option<Arc<BasicSettingsFile>>,
-    pub output_tests: Option<Arc<OutputTestsFile>>,
-    pub adapts: Option<Arc<Vec<DidDef>>>,
-    pub coding: Option<Arc<Vec<DidDef>>>,
-    pub freeze_frames: Option<Arc<FreezeFrameCatalog>>,
-    pub installation: Option<Arc<InstallationCatalog>>,
-    pub node_resolver: Option<Arc<NodeResolver>>,
-    pub clears: Vec<ClearRequest>,
-    pub services: Option<Arc<ServicesFile>>,
-}
-
-#[derive(Debug, Clone)]
-pub struct DidReadOutcome {
-    pub did: u16,
-    pub raw: Vec<u8>,
-}
-
-/// Result of an Adapt / Coding read. `did` routes the response back to the
-/// right table.
-#[derive(Debug, Clone)]
-pub struct RecordReadOutcome {
+pub struct ReadOutcome {
     pub did: u32,
     pub raw: Vec<u8>,
 }

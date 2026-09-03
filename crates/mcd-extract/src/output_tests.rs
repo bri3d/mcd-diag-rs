@@ -9,16 +9,11 @@
 //!    table; each row's `parameter.db_object_ref` is that test's
 //!    `STRUC_IOContrData*` control-data structure.
 //!
-//! `embeds_control_parameter` is read straight off the object graph. MCD
-//! models the `0x2F` request two ways: either a standalone `controlParameter`
-//! byte precedes the control-data structure, or the structure folds it in as
-//! its first member. The embedded member is tagged `semantic:
-//! 'CONTROLPARAMETER-ID'`, so a test embeds its control parameter exactly when
-//! its control-data structure's first parameter carries that semantic — a
-//! reliable signal that replaces the consumer's name-string heuristic.
+//! `embeds_control_parameter`: MCD models the `0x2F` request either with a
+//! standalone `controlParameter` byte before the structure, or with it folded in
+//! as the structure's first member (tagged `semantic: CONTROLPARAMETER-ID`).
 //!
-//! See `mcd-db/FORMATS.md` §9 (Basic Settings, the sibling section) and
-//! `extract_output_tests.rs`.
+//! See `mcd-db/FORMATS.md` §9 (Basic Settings, the sibling section).
 
 use mcd_objects::Value;
 use serde_json::{json, Value as J};
@@ -26,7 +21,7 @@ use serde_json::{json, Value as J};
 use crate::error::Result;
 use crate::parse_dop::parse_dop;
 use crate::project::Project;
-use crate::table_refs::{map_entry, table_key_to_struct, texttable_name_codes};
+use crate::table_refs::{name_codes, table_key_to_struct};
 use crate::traverse::{field, SectionFile, VariantJob};
 
 /// TEXTTABLE DOP name in `dop_refs_map` (test name → 16-bit IO-control DID).
@@ -38,21 +33,14 @@ const CONTROL_TABLES: &[&str] = &["TAB_IOContrActuaTest"];
 /// none.
 pub fn extract_variant(
     project: &Project,
-    protocol: &[Value],
+    layers: &[&Value],
     job: &VariantJob,
 ) -> Result<Option<SectionFile>> {
     let layer = &job.variant_layer;
-    let Some(tt_ref) = map_entry(layer, "dop_refs_map", TEXT_TABLE) else {
+    let Some(name_did) = name_codes(project, layer, TEXT_TABLE)? else {
         return Ok(None);
     };
-    let text_table = project.load_object_by_reference(tt_ref)?;
-    let mut name_did = texttable_name_codes(&text_table)?;
-    name_did.sort_by_key(|(_, did)| *did);
-    if name_did.is_empty() {
-        return Ok(None);
-    }
 
-    let layers = job.layers(protocol);
     let (control_structs, table_long_name) = table_key_to_struct(project, layer, CONTROL_TABLES)?;
 
     let mut tests = Vec::new();
@@ -63,9 +51,9 @@ pub fn extract_variant(
         if let Some(reference) = control_structs.get(&name) {
             // Load the raw structure first: `embeds_control_parameter` reads
             // the `semantic` field, which `parse_dop` does not preserve.
-            let raw = project.load_dop_without_pool_id(&layers, reference)?;
+            let raw = project.load_dop_without_pool_id(layers, reference)?;
             embeds = embeds_control_parameter(&raw);
-            let parsed = parse_dop(project, &layers, &raw)?;
+            let parsed = parse_dop(project, layers, &raw)?;
             long_name = parsed.get("long_name").cloned().unwrap_or(J::Null);
             control_data = parsed;
         }

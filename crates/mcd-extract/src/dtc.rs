@@ -33,8 +33,8 @@ pub fn extract_variant(
         let mut reference = Object::new();
         reference.set("object_id", dop_name);
         reference.set("pool_id", Value::Null);
-        let layers = [job.variant_layer.clone()];
-        let dop = project.load_dop_without_pool_id(&layers, &Value::Obj(reference))?;
+        let dop =
+            project.load_dop_without_pool_id(&[&job.variant_layer], &Value::Obj(reference))?;
 
         let mut dtcs = Vec::new();
         for entry in req(&dop, "diag_trouble_codes_ref_map")?

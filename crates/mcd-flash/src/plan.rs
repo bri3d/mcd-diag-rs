@@ -1,7 +1,7 @@
 //! A flash session reduced to the ordered steps an executor performs.
 
 use crate::alfid::Alfids;
-use crate::container::{BlockType, FlashContainer, Ident, IdentDesc};
+use crate::container::{BlockType, DataBlock, EcuMem, FlashContainer, Ident, IdentDesc, Session};
 use crate::error::FlashError;
 use crate::version::SpecVersion;
 
@@ -48,11 +48,62 @@ pub struct FlashStep {
     /// checkMemory record: signature then checksum. Empty when the session
     /// declares neither, in which case the step needs no checkMemory.
     pub check_record: Vec<u8>,
-    /// What the ECU reports for this block once flashed.
-    pub own_idents: Vec<Ident>,
 }
 
 impl FlashStep {
+    fn from_block(mem: &EcuMem, session: &Session, block: &DataBlock) -> Result<Self> {
+        let kind = match block.block_type {
+            BlockType::Driver => StepKind::Driver,
+            BlockType::Erase => StepKind::Erase,
+            BlockType::Data => StepKind::Download,
+            BlockType::FlashData => StepKind::EraseAndDownload,
+            BlockType::Other(ref t) => {
+                return Err(FlashError::UnknownBlockType {
+                    block: block.short_name.clone(),
+                    block_type: t.clone(),
+                })
+            }
+        };
+
+        // One segment per block in every container seen. Several would need
+        // a rule for splitting the payload across them, which the data does
+        // not state.
+        let [segment] = block.segments.as_slice() else {
+            return Err(FlashError::UnsupportedContainer {
+                what: "a DATABLOCK with other than one SEGMENT",
+            });
+        };
+
+        let flashdata = mem.payload_of(block)?;
+        let announced_size = match segment.uncompressed_size {
+            Some(size) => size,
+            None if kind.downloads() => {
+                return Err(FlashError::MissingSize {
+                    block: block.short_name.clone(),
+                })
+            }
+            None => 0,
+        };
+
+        Ok(Self {
+            block: block.short_name.clone(),
+            kind,
+            // The logical block index where one is stated; SOURCE-START-ADDRESS
+            // otherwise.
+            address: block
+                .logical_block_index
+                .unwrap_or(segment.source_start_address),
+            announced_size,
+            data_format_identifier: flashdata.data_format_identifier(),
+            payload: if kind.downloads() {
+                flashdata.data.clone()
+            } else {
+                Vec::new()
+            },
+            check_record: session.check_memory_record(&block.short_name),
+        })
+    }
+
     pub fn compression_type(&self) -> u8 {
         self.data_format_identifier >> 4
     }
@@ -103,64 +154,11 @@ impl FlashPlan {
             })?,
         };
 
-        let mut steps = Vec::new();
-        for block in mem.blocks_of(session)? {
-            let kind = match block.block_type {
-                BlockType::Driver => StepKind::Driver,
-                BlockType::Erase => StepKind::Erase,
-                BlockType::Data => StepKind::Download,
-                BlockType::FlashData => StepKind::EraseAndDownload,
-                BlockType::Other(ref t) => {
-                    return Err(FlashError::UnknownBlockType {
-                        block: block.short_name.clone(),
-                        block_type: t.clone(),
-                    })
-                }
-            };
-
-            // One segment per block in every container seen. Several would
-            // need a rule for splitting the payload across them, which the
-            // data does not state.
-            let [segment] = block.segments.as_slice() else {
-                return Err(FlashError::UnsupportedContainer {
-                    what: "a DATABLOCK with other than one SEGMENT",
-                });
-            };
-
-            let flashdata = mem.payload_of(block)?;
-            let payload = if kind.downloads() {
-                flashdata.data.clone()
-            } else {
-                Vec::new()
-            };
-
-            let announced_size = if kind.downloads() {
-                segment
-                    .uncompressed_size
-                    .ok_or_else(|| FlashError::MissingSize {
-                        block: block.short_name.clone(),
-                    })?
-            } else {
-                segment.uncompressed_size.unwrap_or(0)
-            };
-
-            // The address is the logical block index where one is stated;
-            // SOURCE-START-ADDRESS otherwise.
-            let address = block
-                .logical_block_index
-                .unwrap_or(segment.source_start_address);
-
-            steps.push(FlashStep {
-                block: block.short_name.clone(),
-                kind,
-                address,
-                announced_size,
-                data_format_identifier: flashdata.data_format_identifier(),
-                payload,
-                check_record: session.check_memory_record(&block.short_name),
-                own_idents: block.own_idents.clone(),
-            });
-        }
+        let steps = mem
+            .blocks_of(session)?
+            .into_iter()
+            .map(|block| FlashStep::from_block(mem, session, block))
+            .collect::<Result<Vec<_>>>()?;
 
         Ok(Self {
             container: container.short_name.clone(),

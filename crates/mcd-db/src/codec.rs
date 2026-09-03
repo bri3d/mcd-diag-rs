@@ -1,13 +1,10 @@
 //! DOP decoder: turn a raw UDS response payload into a structured set of
-//! `(parameter display name, decoded value)` rows according to a [`DidDef`].
+//! `(parameter display name, decoded value)` rows according to a `DidDef`.
 //!
-//! The decoder is intentionally tolerant — diagnostic database entries
-//! occasionally contain quirks (bit_position only inside a byte_position,
-//! end-of-PDU repeating fields, etc.).  We always return *something* and
-//! flag truly broken decodes with [`DecodedValue::Error`] so the GUI can
-//! show partial data.
+//! Tolerant by design: every parameter yields a row, and a broken decode is
+//! reported as [`DecodedValue::Error`] so the GUI can show partial data.
 
-use crate::model::{CompuScale, Dop, LeafDop, Parameter, Structure};
+use crate::model::{CompuScale, DidDef, Dop, LeafDop, MuxCase, Parameter, Structure};
 use crate::scalar;
 
 // ─── Decoded value ──────────────────────────────────────────────────────────
@@ -79,16 +76,8 @@ impl DecodedValue {
 ///
 /// `data` is the raw payload *after* stripping the UDS response service ID
 /// (0x62) and the 2-byte DID echo.
-pub fn decode_did(def: &crate::model::DidDef, data: &[u8]) -> Vec<DecodedRow> {
-    let mut out = Vec::new();
-    decode_structure(
-        &def.structure,
-        data,
-        /*depth*/ 0,
-        /*path_prefix*/ "",
-        &mut out,
-    );
-    out
+pub fn decode_did(def: &DidDef, data: &[u8]) -> Vec<DecodedRow> {
+    decode_structure_into(&def.structure, data)
 }
 
 /// Decode a stand-alone structure (useful for Adapts / Coding records and
@@ -99,28 +88,19 @@ pub fn decode_structure_into(structure: &Structure, data: &[u8]) -> Vec<DecodedR
     out
 }
 
-/// Decide whether a decoded routine result indicates the routine has
-/// reached a terminal state.  Heuristic: scan every decoded enum label for
-/// keywords from the standard "Routine Status" / "Routine Results" tables.
-pub fn is_terminal_result(rows: &[DecodedRow]) -> bool {
-    const TERMINAL_KEYWORDS: [&str; 6] = [
-        "completed",
-        "aborted",
-        "stopped",
-        "finished",
-        "not active",
-        "inactive",
-    ];
-    rows.iter().any(|r| {
-        let DecodedValue::Enum { label, .. } = &r.value else {
-            return false;
-        };
-        let label = label.to_ascii_lowercase();
-        TERMINAL_KEYWORDS.iter().any(|kw| label.contains(kw))
-    })
+/// Decode one parameter on its own against `data` (positions are absolute).
+/// The first row it yields — a leaf's value, or an aggregate's marker.
+pub fn decode_parameter_into(param: &Parameter, data: &[u8]) -> Option<DecodedRow> {
+    let mut out = Vec::new();
+    decode_parameter(param, data, 0, "", &mut out);
+    out.into_iter().next()
 }
 
 // ─── Internals ──────────────────────────────────────────────────────────────
+
+/// Cap on repeated-field elements, so a runaway element size cannot flood
+/// the output.
+const MAX_ITEMS: usize = 256;
 
 fn decode_structure(
     structure: &Structure,
@@ -250,35 +230,41 @@ fn decode_parameter(
                 byte_pos * 8,
             ));
             let start = byte_pos as usize;
-            let elem_size = structure.byte_size.unwrap_or(0) as usize;
-            if elem_size == 0 {
-                // Single-shot decode of remainder.
-                if start < data.len() {
-                    decode_structure(structure, &data[start..], depth + 1, &path, out);
+            match structure.byte_size.unwrap_or(0) as usize {
+                // No element size: the remainder is one element.
+                0 if start < data.len() => {
+                    decode_structure(structure, &data[start..], depth + 1, &path, out)
                 }
-            } else {
-                let mut off = start;
-                let mut i = 0usize;
-                while off + elem_size <= data.len() {
-                    let slice = &data[off..off + elem_size];
-                    let p = format!("{path}[{i}]");
-                    decode_structure(structure, slice, depth + 1, &p, out);
-                    off += elem_size;
-                    i += 1;
-                }
+                0 => {}
+                elem => decode_repeated(structure, data, start, elem, MAX_ITEMS, depth, &path, out),
             }
         }
-        Dop::StaticField {
-            fixed_number_of_items,
-            item_byte_size,
-            ..
-        } => {
+        Dop::StaticField { .. }
+        | Dop::DynamicLengthField { .. }
+        | Dop::DynamicEndmarkerField { .. } => {
+            // Fixed-size items; a dynamic field runs until the data ends
+            // (`termination_value` is ignored — rare in VW MWBs).
+            let (label, item_size, max_items) = match dop {
+                Dop::StaticField {
+                    fixed_number_of_items,
+                    item_byte_size,
+                    ..
+                } => (
+                    "static field",
+                    *item_byte_size,
+                    fixed_number_of_items.unwrap_or(0) as usize,
+                ),
+                Dop::DynamicLengthField { item_byte_size, .. } => {
+                    ("dynamic field", *item_byte_size, MAX_ITEMS)
+                }
+                _ => ("dynamic field", None, MAX_ITEMS),
+            };
             let Some(structure) = dop.child_structure() else {
                 out.push(marker_row(
                     depth,
-                    path.clone(),
-                    name.clone(),
-                    DecodedValue::Error("STATIC-FIELD without structure".into()),
+                    path,
+                    name,
+                    DecodedValue::Error(format!("{label} without structure")),
                     byte_pos * 8,
                 ));
                 return;
@@ -287,61 +273,12 @@ fn decode_parameter(
                 depth,
                 path.clone(),
                 name.clone(),
-                DecodedValue::Text("(static field)".into()),
+                DecodedValue::Text(format!("({label})")),
                 byte_pos * 8,
             ));
-            let elem_size = item_byte_size.or(structure.byte_size).unwrap_or(0) as usize;
-            let count = fixed_number_of_items.unwrap_or(0) as usize;
-            let mut off = byte_pos as usize;
-            for i in 0..count {
-                if elem_size == 0 || off + elem_size > data.len() {
-                    break;
-                }
-                let p = format!("{path}[{i}]");
-                decode_structure(structure, &data[off..off + elem_size], depth + 1, &p, out);
-                off += elem_size;
-            }
-        }
-        Dop::DynamicLengthField { .. } | Dop::DynamicEndmarkerField { .. } => {
-            // Both decode the same way: read fixed-size items repeatedly
-            // until we run out of data.  DYNAMIC-ENDMARKER-FIELD would
-            // ideally honour its termination_value, but that's rare in
-            // VW MWBs and we'd need request-context to know which byte
-            // pattern terminates the stream.
-            let Some(structure) = dop.child_structure() else {
-                out.push(marker_row(
-                    depth,
-                    path.clone(),
-                    name.clone(),
-                    DecodedValue::Error("dynamic field without structure".into()),
-                    byte_pos * 8,
-                ));
-                return;
-            };
-            out.push(marker_row(
-                depth,
-                path.clone(),
-                name.clone(),
-                DecodedValue::Text("(dynamic field)".into()),
-                byte_pos * 8,
-            ));
-            let elem_size = match dop {
-                Dop::DynamicLengthField { item_byte_size, .. } => *item_byte_size,
-                _ => None,
-            }
-            .or(structure.byte_size)
-            .unwrap_or(0) as usize;
-            let mut off = byte_pos as usize;
-            let mut i = 0usize;
-            while elem_size > 0 && off + elem_size <= data.len() {
-                let p = format!("{path}[{i}]");
-                decode_structure(structure, &data[off..off + elem_size], depth + 1, &p, out);
-                off += elem_size;
-                i += 1;
-                if i > 256 {
-                    break;
-                } // safety
-            }
+            let elem = item_size.or(structure.byte_size).unwrap_or(0) as usize;
+            let start = byte_pos as usize;
+            decode_repeated(structure, data, start, elem, max_items, depth, &path, out);
         }
         Dop::Mux {
             byte_position,
@@ -386,15 +323,37 @@ fn decode_parameter(
     }
 }
 
-fn mux_case_matches(c: &crate::model::MuxCase, key: i64) -> bool {
-    let lo = c.lower_limit.as_deref().and_then(scalar::json_i64);
-    let hi = c.upper_limit.as_deref().and_then(scalar::json_i64);
-    match (lo, hi) {
-        (Some(l), Some(h)) => key >= l && key <= h,
-        (Some(l), None) => key == l,
-        (None, Some(h)) => key == h,
-        _ => false,
+/// Decode `structure` over consecutive `elem_size`-byte slices of `data`
+/// from `start`, stopping at the data's end or after `max_items` elements.
+#[allow(clippy::too_many_arguments)]
+fn decode_repeated(
+    structure: &Structure,
+    data: &[u8],
+    start: usize,
+    elem_size: usize,
+    max_items: usize,
+    depth: u8,
+    path: &str,
+    out: &mut Vec<DecodedRow>,
+) {
+    if elem_size == 0 {
+        return;
     }
+    for i in 0..max_items.min(MAX_ITEMS) {
+        let off = start + i * elem_size;
+        let Some(slice) = data.get(off..off + elem_size) else {
+            break;
+        };
+        decode_structure(structure, slice, depth + 1, &format!("{path}[{i}]"), out);
+    }
+}
+
+fn mux_case_matches(c: &MuxCase, key: i64) -> bool {
+    in_range(
+        c.lower_limit.as_deref().and_then(scalar::json_i64),
+        c.upper_limit.as_deref().and_then(scalar::json_i64),
+        key,
+    )
 }
 
 // ─── Leaf DOP decode ────────────────────────────────────────────────────────
@@ -437,10 +396,8 @@ fn decode_leaf(dop: &LeafDop, data: &[u8], byte_pos: u32, bit_pos: u32) -> Decod
     let bit_length = match dop.bit_length {
         Some(b) => b,
         None => {
-            // A non-text leaf with no fixed bit_length is a variable-length
-            // A_BYTEFIELD / MIN-MAX-LENGTH-TYPE blob (e.g. the "VW Coding
-            // Value" record).  Decode the bytes from byte_pos as a raw blob
-            // rather than failing the whole row.
+            // No fixed bit_length: a variable-length byte field; take the
+            // rest of the payload.
             let start = byte_pos as usize;
             return DecodedValue::Bytes(data.get(start..).unwrap_or(&[]).to_vec());
         }
@@ -458,22 +415,13 @@ fn decode_leaf(dop: &LeafDop, data: &[u8], byte_pos: u32, bit_pos: u32) -> Decod
         Err(e) => return DecodedValue::Error(e),
     };
 
-    // Apply bit_mask if present (already implicit in read_bits for narrow
-    // fields, but MCD sometimes specifies a mask wider than bit_length —
-    // honour it for safety).
-    let raw = if let Some(mask_hex) = dop.bit_mask.as_deref() {
-        let mut mask: u64 = 0;
-        for ch in mask_hex.chars().filter(|c| !c.is_whitespace()) {
-            mask = (mask << 4) | (ch.to_digit(16).unwrap_or(0) as u64);
-        }
-        if mask != 0 {
-            raw & mask
-        } else {
-            raw
-        }
-    } else {
-        raw
-    };
+    // MCD may declare a mask wider than bit_length; honour it.
+    let raw = dop
+        .bit_mask
+        .as_deref()
+        .and_then(scalar::parse_hex_u64)
+        .filter(|m| *m != 0)
+        .map_or(raw, |m| raw & m);
 
     let signed = dop.coded_base_data_type == "A_INT32" || dop.encoding.as_deref() == Some("2C");
     let int_val = if signed {
@@ -482,10 +430,18 @@ fn decode_leaf(dop: &LeafDop, data: &[u8], byte_pos: u32, bit_pos: u32) -> Decod
         raw as i64
     };
 
-    apply_compu(dop, int_val, raw)
+    apply_compu(dop, int_val, raw, signed)
 }
 
-fn apply_compu(dop: &LeafDop, signed: i64, raw: u64) -> DecodedValue {
+fn apply_compu(dop: &LeafDop, signed: i64, raw: u64, is_signed: bool) -> DecodedValue {
+    // Raw fallback for LINEAR without a usable formula, IDENTICAL, or unknown.
+    let raw_value = || {
+        if is_signed {
+            DecodedValue::Int(signed)
+        } else {
+            DecodedValue::UInt(raw)
+        }
+    };
     match dop.compu_category.as_str() {
         "TEXTTABLE" => {
             // Match exact / range lookups.
@@ -513,27 +469,22 @@ fn apply_compu(dop: &LeafDop, signed: i64, raw: u64) -> DecodedValue {
                     return DecodedValue::Float(v);
                 }
             }
-            // Fall through if formula unparseable.
-            if signed < 0 {
-                DecodedValue::Int(signed)
-            } else {
-                DecodedValue::UInt(raw)
-            }
+            raw_value()
         }
-        _ => {
-            // IDENTICAL or unknown — return as-is.
-            if dop.coded_base_data_type == "A_INT32" {
-                DecodedValue::Int(signed)
-            } else {
-                DecodedValue::UInt(raw)
-            }
-        }
+        _ => raw_value(),
     }
 }
 
 fn scale_matches(scale: &CompuScale, v: i64) -> bool {
-    let lo = scalar::json_i64(&scale.lower_limit);
-    let hi = scalar::json_i64(&scale.upper_limit);
+    in_range(
+        scalar::json_i64(&scale.lower_limit),
+        scalar::json_i64(&scale.upper_limit),
+        v,
+    )
+}
+
+/// `lo..=hi` when both bounds exist; a lone bound is an exact match.
+fn in_range(lo: Option<i64>, hi: Option<i64>, v: i64) -> bool {
     match (lo, hi) {
         (Some(l), Some(h)) => v >= l && v <= h,
         (Some(l), None) => v == l,
@@ -699,9 +650,7 @@ mod tests {
 
     #[test]
     fn scale_matches_bytefield_hex_string_limit() {
-        // An `A_BYTEFIELD` TEXTTABLE (the 24-bit "VW Common Control State")
-        // carries its coded values as separator-free hex *strings*, not JSON
-        // numbers — `scale_matches` must still match the decoded integer.
+        // An `A_BYTEFIELD` TEXTTABLE carries coded values as bare hex strings.
         let on: CompuScale = serde_json::from_value(serde_json::json!({
             "lower_limit": "FFFFFF", "upper_limit": "FFFFFF", "long_name": "ON"
         }))
@@ -715,34 +664,5 @@ mod tests {
         .unwrap();
         assert!(scale_matches(&off, 0));
         assert!(!scale_matches(&off, 0xFF_FFFF));
-    }
-
-    #[test]
-    fn terminal_result_detection() {
-        let row = |label: &str| DecodedRow {
-            depth: 0,
-            path: "x".into(),
-            name: "Routine Status".into(),
-            value: DecodedValue::Enum {
-                code: 0,
-                label: label.into(),
-            },
-            unit: None,
-            bit_offset: 0,
-            bit_length: None,
-        };
-        assert!(is_terminal_result(&[row("Routine completed correctly")]));
-        assert!(is_terminal_result(&[row("Routine ABORTED")]));
-        assert!(!is_terminal_result(&[row("Routine Active")]));
-        // Non-enum rows never signal a terminal state.
-        assert!(!is_terminal_result(&[DecodedRow {
-            depth: 0,
-            path: "x".into(),
-            name: "n".into(),
-            value: DecodedValue::UInt(3),
-            unit: None,
-            bit_offset: 0,
-            bit_length: None,
-        }]));
     }
 }

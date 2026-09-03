@@ -52,11 +52,11 @@ impl Pool {
 
     /// Decompress the object with the given ObjectID hash, if present.
     pub fn object(&self, hash: u32) -> Option<Result<Vec<u8>>> {
-        self.key.get(hash).map(|loc| self.object_at(&loc))
+        self.key.get(hash).map(|loc| self.object_at(loc))
     }
 
     /// Decompress the object pointed at by `loc`.
-    pub fn object_at(&self, loc: &Locator) -> Result<Vec<u8>> {
+    pub fn object_at(&self, loc: Locator) -> Result<Vec<u8>> {
         let pos = loc.file_position as usize;
         let len = loc.compressed_size as usize;
         let end = pos.checked_add(len).filter(|&e| e <= self.db.len()).ok_or(
@@ -86,7 +86,7 @@ impl Pool {
 
     /// Iterate every object as `(hash, decompressed-bytes-or-error)`.
     pub fn objects(&self) -> impl Iterator<Item = (u32, Result<Vec<u8>>)> + '_ {
-        self.key.iter().map(|(h, loc)| (h, self.object_at(&loc)))
+        self.key.iter().map(|(h, loc)| (h, self.object_at(loc)))
     }
 
     /// Iterate every ObjectID hash present in the pool.

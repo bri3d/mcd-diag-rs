@@ -1,15 +1,6 @@
-//! Section-file format dispatch.
-//!
-//! `mcd-extract` writes the MCD data set as JSON — readable, and stable for
-//! third-party consumers.  `pack-data` transcodes that tree to a compact
-//! binary [postcard](https://docs.rs/postcard) form for the runtime ZIP, for
-//! smaller archives and faster loads.
-//!
-//! Every loader reads whichever form is on disk: a file whose name ends in
-//! `.postcard` is decoded as postcard, anything else as JSON.  The schema
-//! types in [`crate::model`] serialise to both formats from one definition
-//! (see the `mcd-schema` crate docs), so dispatch is purely about picking
-//! the right deserializer.
+//! Section-file format dispatch: `.postcard` (what `pack-data` writes) is
+//! decoded as [postcard](https://docs.rs/postcard), anything else as the JSON
+//! `mcd-extract` writes. The [`crate::model`] types serialise to both.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -50,16 +41,6 @@ pub fn parse<T: DeserializeOwned>(bytes: &[u8], label: &str) -> Result<T, Sectio
     })
 }
 
-/// Read and decode a section file from disk.
-pub fn read_file<T: DeserializeOwned>(path: &Path) -> Result<T, SectionError> {
-    let label = path.display().to_string();
-    let bytes = std::fs::read(path).map_err(|source| SectionError::Io {
-        path: label.clone(),
-        source,
-    })?;
-    parse(&bytes, &label)
-}
-
 /// Whether `label` names a postcard file (by its `.postcard` extension).
 pub fn is_postcard(label: &str) -> bool {
     Path::new(label)
@@ -81,77 +62,148 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8], label: &str) -> Result<T, Decod
     }
 }
 
-/// Replace the non-finite float tokens Python's `json.dump(allow_nan=True)`
-/// emits — `Infinity`, `-Infinity`, `NaN` — with `null`, which is valid JSON.
-///
-/// Some MCD DOPs carry an infinite `CLOSED` limit, and the extractor passes
-/// the Python tokens straight through; strict JSON parsers (serde_json) reject
-/// them outright.  The scan is string-aware — a literal `"Infinity"` inside a
-/// JSON string is left untouched — and lazy: a clean document is returned
-/// borrowed, with no copy.
+/// Replace bare `Infinity` / `-Infinity` / `NaN` tokens (infinite DOP limits
+/// in the dump) with `null`, which strict JSON accepts. String-aware, and a
+/// clean document is returned borrowed.
 pub fn sanitise_nonfinite(input: &[u8]) -> Cow<'_, [u8]> {
+    // `copied` is how much of `input` is already in `out`; clean input is
+    // never copied at all.
     let mut out: Vec<u8> = Vec::new();
-    let mut dirty = false;
+    let mut copied = 0;
     let mut in_string = false;
     let mut i = 0;
     while i < input.len() {
         let b = input[i];
-
-        // A non-finite token, only outside string literals.
-        let token = if in_string {
-            None
-        } else {
+        if in_string {
             match b {
-                b'-' if input[i..].starts_with(b"-Infinity") => Some(b"-Infinity".len()),
-                b'I' if input[i..].starts_with(b"Infinity") => Some(b"Infinity".len()),
-                b'N' if input[i..].starts_with(b"NaN") => Some(b"NaN".len()),
-                _ => None,
+                // An escape pair cannot end the string.
+                b'\\' => i += 1,
+                b'"' => in_string = false,
+                _ => {}
             }
-        };
-        if let Some(len) = token {
-            if !dirty {
-                out.extend_from_slice(&input[..i]);
-                dirty = true;
-            }
-            out.extend_from_slice(b"null");
-            i += len;
+            i += 1;
             continue;
         }
-
-        // Track string state so the next iteration knows where it stands.
-        if in_string {
-            if b == b'\\' {
-                // An escape — copy the pair verbatim, it cannot end the string.
-                if dirty {
-                    out.push(b);
-                    if let Some(&next) = input.get(i + 1) {
-                        out.push(next);
-                    }
-                }
-                i += 2;
-                continue;
+        let token = match b {
+            b'"' => {
+                in_string = true;
+                None
             }
-            if b == b'"' {
-                in_string = false;
-            }
-        } else if b == b'"' {
-            in_string = true;
-        }
-        if dirty {
-            out.push(b);
+            b'-' if input[i..].starts_with(b"-Infinity") => Some(b"-Infinity".len()),
+            b'I' if input[i..].starts_with(b"Infinity") => Some(b"Infinity".len()),
+            b'N' if input[i..].starts_with(b"NaN") => Some(b"NaN".len()),
+            _ => None,
+        };
+        if let Some(len) = token {
+            out.extend_from_slice(&input[copied..i]);
+            out.extend_from_slice(b"null");
+            i += len;
+            copied = i;
+            continue;
         }
         i += 1;
     }
-    if dirty {
-        Cow::Owned(out)
-    } else {
+    if out.is_empty() {
         Cow::Borrowed(input)
+    } else {
+        out.extend_from_slice(&input[copied..]);
+        Cow::Owned(out)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{DidDef, Dtc};
+
+    #[test]
+    fn loads_one_real_adapt_entry() {
+        let src = br#"[
+          {
+            "did": 3829,
+            "long_name": "Recuperation",
+            "long_name_id": "IDE08581",
+            "description": null,
+            "byte_position": null,
+            "bit_position": 0,
+            "structure": {
+              "type": "STRUCTURE",
+              "long_name": "Data Record: Calibration Data: Recuperation",
+              "description": null,
+              "byte_size": 1,
+              "parameters": [
+                { "type": "PARAMETER", "long_name": "Recuperation",
+                  "byte_position": 0, "bit_position": 0, "parameter_type": "VALUE",
+                  "default_value": null,
+                  "dop": { "type": "DOP", "coded_base_data_type": "A_UINT32",
+                           "diag_coded_type": "STANDARD-LENGTH-TYPE", "bit_length": 8,
+                           "encoding": "NONE", "endianness": "big",
+                           "physical_base_data_type": "A_UINT32",
+                           "compu_category": "IDENTICAL" } }
+              ]
+            }
+          }
+        ]"#;
+        let v: Vec<DidDef> = parse(src, "ADP_test.json").unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].did, 3829);
+        assert_eq!(v[0].long_name.as_deref(), Some("Recuperation"));
+        assert_eq!(v[0].structure.byte_size, Some(1));
+        assert_eq!(v[0].structure.parameters.len(), 1);
+    }
+
+    #[test]
+    fn loads_vw_coding_record() {
+        let src = br#"[
+          {
+            "did": 1536,
+            "long_name": "VW Coding Value",
+            "long_name_id": "IDE00003",
+            "description": null,
+            "byte_position": null,
+            "bit_position": 0,
+            "structure": {
+              "type": "STRUCTURE",
+              "long_name": "VW Coding Value Textual",
+              "description": null,
+              "byte_size": 2,
+              "parameters": [
+                { "type": "PARAMETER", "long_name": "Vehicle_type",
+                  "byte_position": 0, "bit_position": 0, "parameter_type": "VALUE",
+                  "default_value": null,
+                  "dop": { "type": "DOP", "coded_base_data_type": "A_UINT32",
+                           "diag_coded_type": "STANDARD-LENGTH-TYPE", "bit_length": 8,
+                           "encoding": "NONE", "endianness": "big",
+                           "physical_base_data_type": "A_UINT32",
+                           "compu_category": "IDENTICAL" } }
+              ]
+            }
+          }
+        ]"#;
+        let v: Vec<DidDef> = parse(src, "VRC_test.json").unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].did, 1536);
+        assert_eq!(v[0].long_name.as_deref(), Some("VW Coding Value"));
+        assert_eq!(
+            v[0].structure.parameters[0].long_name.as_deref(),
+            Some("Vehicle_type")
+        );
+    }
+
+    #[test]
+    fn small_dtc_table() {
+        let src = br#"[
+          { "trouble_code": 2669, "dtc": "P012300", "level": 2,
+            "raw_description": "Throttle high", "translated_description": "Throttle high" },
+          { "trouble_code": 2670, "dtc": "P012200", "level": 2,
+            "raw_description": "Throttle low", "translated_description": "Throttle low" }
+        ]"#;
+        let dtcs: Vec<Dtc> = parse(src, "test").unwrap();
+        assert_eq!(dtcs.len(), 2);
+        assert_eq!(dtcs[0].trouble_code, 2669);
+        assert_eq!(dtcs[0].dtc, "P012300");
+        assert_eq!(dtcs[1].dtc, "P012200");
+    }
 
     #[test]
     fn extension_dispatch() {
@@ -186,5 +238,22 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&sanitise_nonfinite(dirty)).unwrap();
         assert_eq!(value["s"], r#"a " Infinity"#);
         assert!(value["v"].is_null());
+    }
+
+    #[test]
+    fn sanitise_each_token_alone_and_at_end() {
+        for (dirty, key) in [
+            (&br#"{"a": Infinity}"#[..], "a"),
+            (br#"{"b": -Infinity}"#, "b"),
+            (br#"{"c": NaN}"#, "c"),
+        ] {
+            let fixed = sanitise_nonfinite(dirty);
+            assert!(matches!(fixed, Cow::Owned(_)));
+            let value: serde_json::Value = serde_json::from_slice(&fixed).unwrap();
+            assert!(value[key].is_null(), "{key}");
+        }
+        // The tail after the last token is kept.
+        let fixed = sanitise_nonfinite(br#"[NaN, NaN, 1, "x"]"#);
+        assert_eq!(&*fixed, &br#"[null, null, 1, "x"]"#[..]);
     }
 }

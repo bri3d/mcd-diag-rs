@@ -26,16 +26,6 @@ pub enum CoreKind {
     Performance,
 }
 
-impl CoreKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Performance => "P",
-            Self::Efficiency => "E",
-            Self::LowPower => "LP-E",
-        }
-    }
-}
-
 /// One physical core.
 #[derive(Debug, Clone)]
 pub struct Core {
@@ -69,8 +59,9 @@ impl Topology {
         Some(classify(raw))
     }
 
-    pub fn count(&self, kind: CoreKind) -> usize {
-        self.cores.iter().filter(|c| c.kind == kind).count()
+    #[cfg(test)]
+    fn count(&self, kind: CoreKind) -> usize {
+        self.tier(kind).len()
     }
 
     /// `None` for a homogeneous CPU — no slow tier to spare.
@@ -183,14 +174,14 @@ pub fn pin_current_thread(cpus: &[u32]) -> bool {
 /// An explicit `jobs` count overrides the policy and is not pinned.
 #[cfg(feature = "pool")]
 pub fn configure_global_pool(jobs: Option<usize>) -> String {
-    let plan = match jobs.filter(|&n| n > 0) {
-        Some(n) => Some(WorkerPlan {
+    let plan = jobs
+        .filter(|&n| n > 0)
+        .map(|n| WorkerPlan {
             threads: n,
             cpus: Vec::new(),
             summary: format!("{n} workers (--jobs override)"),
-        }),
-        None => Topology::detect().and_then(|t| t.plan()),
-    };
+        })
+        .or_else(|| Topology::detect()?.plan());
     let Some(plan) = plan else {
         return format!(
             "{} workers (one per logical CPU)",
@@ -221,11 +212,9 @@ mod imp {
     //! CPU sets carry the affinity id, core index and efficiency class in one
     //! call, and unlike a 64-bit mask they span processor groups.
     //!
-    //! Rank is `EfficiencyClass`, tie-broken by `LastLevelCacheIndex`: on
-    //! Meteor/Arrow Lake, E and LP-E cores share efficiency class 0 and only
-    //! the LP-E ones sit off the compute tile's L3. `SchedulingClass` looks
-    //! like the better discriminator but moves at runtime — P-cores drop from
-    //! 2 to 1 between calls — so it is not used.
+    //! Rank = `EfficiencyClass`, tie-broken by `LastLevelCacheIndex`: E and
+    //! LP-E share class 0 and only LP-E sit off the compute tile's L3.
+    //! `SchedulingClass` changes at runtime — never use it.
 
     use super::RawCore;
     use std::collections::{BTreeMap, HashMap};

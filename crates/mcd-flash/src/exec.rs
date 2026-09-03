@@ -8,9 +8,10 @@
 use mcd_schema::ServicesFile;
 use mqb_sa2::Sa2Vm;
 
+use crate::be;
 use crate::error::FlashError;
 use crate::plan::{FlashPlan, FlashStep};
-use crate::sequence::{hex_preview, Precondition, Sequence};
+use crate::sequence::{Precondition, Sequence, READINESS_CODE_NOT_RESET};
 
 type Result<T> = std::result::Result<T, FlashError>;
 
@@ -24,22 +25,15 @@ type Result<T> = std::result::Result<T, FlashError>;
 pub trait UdsChannel {
     fn request(&mut self, request: &[u8]) -> impl std::future::Future<Output = Result<Vec<u8>>>;
 
-    /// Send bus-wide, without waiting: the quieting requests carry the
-    /// suppress-positive-response bit, so there is no answer to wait for.
-    ///
-    /// The default says this channel has no functional address — a hardware
-    /// ISO 15765 channel fixes its id pair at open, DoIP routes by logical
-    /// address. Callers treat that as a skip.
+    /// Bus-wide, fire-and-forget (the request carries the suppress bit).
+    /// Default: no functional address (hardware ISO 15765, DoIP); callers skip.
     fn send_functional(&mut self, request: &[u8]) -> impl std::future::Future<Output = Result<()>> {
         let _ = request;
         async { Err(FlashError::NoFunctionalChannel) }
     }
 
-    /// As [`UdsChannel::send_functional`], but consuming one answer.
-    ///
-    /// Mode `$04` has no suppress bit and answers with response-pending
-    /// frames. Left in flight, that answer surfaces on the physical channel —
-    /// they share the ECU's response id — mid-request.
+    /// Bus-wide, awaiting one answer. Mode `$04` has no suppress bit; leaving
+    /// its reply in flight corrupts the next physical request.
     fn request_functional(
         &mut self,
         request: &[u8],
@@ -98,7 +92,7 @@ pub struct ExecOptions {
     pub security_level: u8,
     /// Largest `TransferData` payload, excluding the service id and block
     /// sequence counter. Clamp to the ECU's `maxNumberOfBlockLength` minus
-    /// two, which [`RequestDownload`]'s response reports.
+    /// two, which `RequestDownload`'s response reports.
     pub max_transfer_size: usize,
     /// Run `checkProgrammingPreconditions` before programming.
     pub check_preconditions: bool,
@@ -112,20 +106,15 @@ pub struct ExecOptions {
     /// before programming, undone afterwards. Functional, so a channel
     /// without a functional address skips both.
     pub quiet_the_bus: bool,
-    /// Where the readiness code is the ECU's only unfulfilled precondition,
-    /// send mode `$04` and re-check, as ODIS does. Functional where the data
-    /// says so, falling back to the physical channel on an interface that
-    /// carries no bus-wide request id. Off, the precondition failure stands.
+    /// Recover from a lone readiness-code precondition by sending mode `$04`
+    /// (physically if no functional channel) and re-checking.
     pub clear_emission_dtcs: bool,
     /// `ECUReset` hardReset after the dependency check, so the ECU reboots
     /// into what was just written instead of sitting in the programming
     /// session until its S3 timeout.
     pub reset_after: bool,
-    /// Fingerprint alternatives, tried in order after SecurityAccess. The
-    /// first attempt the ECU accepts in full ends the step; exhausting the
-    /// list is an error. On VW that is `0xF15A` (BCD date and workshop code),
-    /// with the `0xF199` / `0xF198` pair as the fallback. The DIDs are the
-    /// caller's; empty writes none.
+    /// Alternatives tried in order after SecurityAccess; the first accepted in
+    /// full wins, none accepted is fatal. Empty writes nothing.
     pub fingerprint: Vec<FingerprintAttempt>,
 }
 
@@ -152,7 +141,7 @@ async fn ask<C: UdsChannel>(channel: &mut C, step: &str, request: &[u8]) -> Resu
     channel
         .request(request)
         .await
-        .map_err(|e| step_error(step, request, e))
+        .map_err(|e| FlashError::step(step, request, e))
 }
 
 /// [`ask`], bus-wide. [`FlashError::NoFunctionalChannel`] passes through
@@ -168,15 +157,32 @@ async fn ask_functional<C: UdsChannel>(
         .await
         .map_err(|e| match e {
             FlashError::NoFunctionalChannel => e,
-            other => step_error(step, request, other),
+            other => FlashError::step(step, request, other),
         })
 }
 
-fn step_error(step: &str, request: &[u8], source: FlashError) -> FlashError {
-    FlashError::Step {
-        step: step.to_owned(),
-        request: hex_preview(request),
-        source: Box::new(source),
+/// Sends a request whose failure is logged, not fatal — the encoding as much
+/// as the answer. Returns whether it went out.
+async fn best_effort<C: UdsChannel>(
+    channel: &mut C,
+    label: &str,
+    request: Result<Vec<u8>>,
+    functional: bool,
+) -> bool {
+    let result = match request {
+        Err(e) => Err(FlashError::step(label, &[], e)),
+        Ok(request) if functional => channel
+            .send_functional(&request)
+            .await
+            .map_err(|e| FlashError::step(label, &request, e)),
+        Ok(request) => ask(channel, label, &request).await.map(drop),
+    };
+    match result {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("{e}");
+            false
+        }
     }
 }
 
@@ -184,14 +190,7 @@ fn step_error(step: &str, request: &[u8], source: FlashError) -> FlashError {
 /// and between blocks. Best effort — the sequence's own requests are what
 /// prove the session is alive.
 async fn keepalive<C: UdsChannel>(channel: &mut C, seq: &Sequence<'_>) {
-    match seq.tester_present() {
-        Ok(request) => {
-            if let Err(e) = ask(channel, "TesterPresent", &request).await {
-                tracing::warn!("{e}");
-            }
-        }
-        Err(e) => tracing::warn!("TesterPresent: {e}"),
-    }
+    best_effort(channel, "TesterPresent", seq.tester_present(), false).await;
 }
 
 /// Runs `plan` against an ECU.
@@ -293,24 +292,14 @@ async fn program<C: UdsChannel>(
     // still reboots.
     if options.reset_after {
         progress(Progress::Resetting);
-        match seq.ecu_reset() {
-            Ok(request) => {
-                if let Err(e) = ask(channel, "ECUReset hardReset", &request).await {
-                    tracing::warn!("{e}");
-                }
-            }
-            Err(e) => tracing::warn!("ECUReset: {e}"),
-        }
+        best_effort(channel, "ECUReset hardReset", seq.ecu_reset(), false).await;
     }
     Ok(())
 }
 
-/// Reads each `EXPECTED-IDENT` off the ECU and refuses a mismatch.
-///
-/// The container's `IDENT-DESC` names the service that reads each one; an
-/// ident with no reader, or whose reader is not in the catalog, is skipped —
-/// it cannot be checked, and failing on that would block a flash the data does
-/// not actually contradict.
+/// Reads each `EXPECTED-IDENT` through the service its `IDENT-DESC` names and
+/// refuses a mismatch. An ident with no reader in the catalog is skipped, not
+/// failed.
 async fn check_idents<C: UdsChannel>(
     channel: &mut C,
     plan: &FlashPlan,
@@ -348,14 +337,9 @@ async fn check_idents<C: UdsChannel>(
     Ok(())
 }
 
-/// Runs `checkProgrammingPreconditions` and refuses to program if the ECU
-/// names anything it will not program under.
-///
-/// The routine answers *positively* with a list of the preconditions it is
-/// unhappy about; an empty list is the all-clear. ODIS recovers from exactly
-/// one of them — `Readiness_code_not_resetted`, alone — by sending OBD-II mode
-/// `$04` functionally and re-checking, which is what the retry here does.
-/// Anything else stands, named.
+/// Refuses to program while the ECU names unfulfilled preconditions. Only
+/// `Readiness_code_not_resetted`, alone, is recoverable: send OBD `$04` and
+/// re-check once.
 async fn preconditions<C: UdsChannel>(
     channel: &mut C,
     seq: &Sequence<'_>,
@@ -373,11 +357,10 @@ async fn preconditions<C: UdsChannel>(
 
     // By coded value: decoded names come back translated, so they will not
     // compare against the database name ODIS tests.
-    let readiness = seq.precondition_code(crate::sequence::READINESS_CODE_NOT_RESET);
+    let readiness = seq.catalog.precondition_code(READINESS_CODE_NOT_RESET);
     let recoverable = options.clear_emission_dtcs
-        && unfulfilled.len() == 1
         && readiness.is_some()
-        && unfulfilled[0].code == readiness;
+        && matches!(unfulfilled.as_slice(), [only] if only.code == readiness);
     if !recoverable {
         return Err(unfulfilled_error(unfulfilled));
     }
@@ -387,36 +370,43 @@ async fn preconditions<C: UdsChannel>(
         return Err(unfulfilled_error(unfulfilled));
     };
     progress(Progress::ClearingEmissionDtcs);
-    // Addressed as the service declares it; on VW that is functional. A channel
-    // with no bus-wide id sends it physically instead: the precondition is
-    // about this module's readiness code, and mode $04 is answered on a
-    // physical address too. Only the rest of the bus keeps its emissions DTCs.
-    if functional {
-        match ask_functional(channel, EMISSION_CLEAR, &clear).await {
-            Ok(_) => {}
-            Err(FlashError::NoFunctionalChannel) => {
-                tracing::warn!(
-                    "no bus-wide request id on this interface — sending the emissions clear \
-                     physically, to the module being programmed"
-                );
-                ask(channel, EMISSION_CLEAR, &clear).await?;
-            }
-            Err(e) => return Err(e),
-        }
-    } else {
-        ask(channel, EMISSION_CLEAR, &clear).await?;
-    }
+    send_emission_clear(channel, &clear, functional).await?;
 
     progress(Progress::CheckingPreconditions);
-    let unfulfilled = check_preconditions(channel, seq).await?;
-    if unfulfilled.is_empty() {
-        return Ok(());
-    }
-    Err(unfulfilled_error(unfulfilled))
+    all_clear(check_preconditions(channel, seq).await?)
 }
 
 /// Step label for the OBD-II emissions clear.
 const EMISSION_CLEAR: &str = "OBD-II emissions clear ($04)";
+
+/// Mode `$04` as the catalog addresses it. With no functional channel it goes
+/// physically — it is this module's readiness code.
+async fn send_emission_clear<C: UdsChannel>(
+    channel: &mut C,
+    clear: &[u8],
+    functional: bool,
+) -> Result<()> {
+    if functional {
+        match ask_functional(channel, EMISSION_CLEAR, clear).await {
+            Ok(_) => return Ok(()),
+            Err(FlashError::NoFunctionalChannel) => tracing::warn!(
+                "no bus-wide request id on this interface — sending the emissions clear \
+                 physically, to the module being programmed"
+            ),
+            Err(e) => return Err(e),
+        }
+    }
+    ask(channel, EMISSION_CLEAR, clear).await.map(drop)
+}
+
+/// `Ok` only when nothing is unfulfilled.
+fn all_clear(unfulfilled: Vec<Precondition>) -> Result<()> {
+    if unfulfilled.is_empty() {
+        Ok(())
+    } else {
+        Err(unfulfilled_error(unfulfilled))
+    }
+}
 
 fn unfulfilled_error(unfulfilled: Vec<Precondition>) -> FlashError {
     FlashError::UnfulfilledPreconditions {
@@ -435,7 +425,7 @@ async fn check_preconditions<C: UdsChannel>(
         &seq.check_programming_preconditions()?,
     )
     .await?;
-    seq.preconditions(&response).or_else(|record| {
+    seq.catalog.preconditions(&response).or_else(|record| {
         // No response structure in the data. A clear answer carries only the
         // routine id echo, so any tail is still a refusal — as bytes, not names.
         if response.len() <= 4 {
@@ -453,35 +443,28 @@ async fn check_preconditions<C: UdsChannel>(
 /// a channel that skipped both has nothing to restore.
 async fn quiet_the_bus<C: UdsChannel>(channel: &mut C, seq: &Sequence<'_>) -> bool {
     let mut sent = false;
-    for request in [
-        seq.control_dtc_setting(false),
-        seq.communication_control(false),
+    for (label, request) in [
+        ("ControlDTCSetting Off", seq.control_dtc_setting(false)),
+        (
+            "CommunicationControl disableTx",
+            seq.communication_control(false),
+        ),
     ] {
-        match request {
-            Ok(request) => match channel.send_functional(&request).await {
-                Ok(()) => sent = true,
-                Err(e) => tracing::warn!("quieting the bus: {e}"),
-            },
-            Err(e) => tracing::warn!("quieting the bus: {e}"),
-        }
+        sent |= best_effort(channel, label, request, true).await;
     }
     sent
 }
 
 /// The undo, in reverse: communication comes back before fault logging does.
 async fn restore_the_bus<C: UdsChannel>(channel: &mut C, seq: &Sequence<'_>) {
-    for request in [
-        seq.communication_control(true),
-        seq.control_dtc_setting(true),
+    for (label, request) in [
+        (
+            "CommunicationControl enableTx",
+            seq.communication_control(true),
+        ),
+        ("ControlDTCSetting On", seq.control_dtc_setting(true)),
     ] {
-        match request {
-            Ok(request) => {
-                if let Err(e) = channel.send_functional(&request).await {
-                    tracing::warn!("restoring the bus: {e}");
-                }
-            }
-            Err(e) => tracing::warn!("restoring the bus: {e}"),
-        }
+        best_effort(channel, label, request, true).await;
     }
 }
 
@@ -501,9 +484,7 @@ async fn authenticate<C: UdsChannel>(
         tracing::debug!("seed is zero — already unlocked");
         return Ok(());
     }
-    let seed = seed_bytes
-        .iter()
-        .fold(0u32, |acc, b| (acc << 8) | *b as u32);
+    let seed = be::decode(seed_bytes) as u32;
     let key = Sa2Vm::new(script).execute(seed);
     tracing::debug!("SA2: seed 0x{seed:08X} -> key 0x{key:08X}");
     let step = format!("SecurityAccess sendKey (level 0x{:02X})", level + 1);
@@ -513,11 +494,7 @@ async fn authenticate<C: UdsChannel>(
 }
 
 /// The fingerprint writes, through the ECU's generic `writeDataByIdentifier`.
-///
-/// The attempts are alternatives; the first the ECU accepts in full ends the
-/// step. Exhausting them is fatal: VW ECUs refuse eraseMemory with
-/// requestSequenceError until a fingerprint is written, and nothing has been
-/// erased at this point.
+/// Alternatives; exhausting them is fatal — see [`FlashError::FingerprintRefused`].
 async fn write_fingerprint<C: UdsChannel>(
     channel: &mut C,
     seq: &Sequence<'_>,
@@ -610,7 +587,7 @@ fn negotiated_chunk_size(response: &[u8], ceiling: usize) -> usize {
     let max = response
         .get(2..2 + width)
         .filter(|s| s.len() == width && width > 0)
-        .map(|s| s.iter().fold(0usize, |acc, b| (acc << 8) | *b as usize));
+        .map(|s| be::decode(s) as usize);
     match max {
         Some(max) if max > 2 => ceiling.min(max - 2),
         _ => ceiling,

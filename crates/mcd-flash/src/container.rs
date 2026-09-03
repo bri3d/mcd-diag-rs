@@ -183,14 +183,6 @@ impl FlashData {
     pub fn data_format_identifier(&self) -> u8 {
         self.encrypt_compress_method.first().copied().unwrap_or(0)
     }
-
-    pub fn compression_type(&self) -> u8 {
-        self.data_format_identifier() >> 4
-    }
-
-    pub fn encryption_type(&self) -> u8 {
-        self.data_format_identifier() & 0x0F
-    }
 }
 
 /// An `<ECU-MEM-CONNECTOR>`: which layers and services drive this container.
@@ -304,7 +296,7 @@ impl FlashContainer {
         )?;
 
         Ok(Self {
-            id: attr(flash, "ID").unwrap_or_default().to_owned(),
+            id: id_of(flash),
             short_name: text_child(flash, "SHORT-NAME").unwrap_or_default(),
             long_name: text_child(flash, "LONG-NAME"),
             ecu_mems,
@@ -369,7 +361,7 @@ fn parse_ecu_mem(node: Node) -> Result<EcuMem> {
         .collect();
 
     Ok(EcuMem {
-        id: attr(node, "ID").unwrap_or_default().to_owned(),
+        id: id_of(node),
         short_name: text_child(node, "SHORT-NAME").unwrap_or_default(),
         long_name: text_child(node, "LONG-NAME"),
         sessions,
@@ -383,9 +375,8 @@ fn parse_session(node: Node) -> Result<Session> {
 
     let expected_idents = collect(node, "EXPECTED-IDENTS", "EXPECTED-IDENT", parse_ident)?;
 
-    let datablock_refs = children(node, "DATABLOCK-REFS")
-        .filter(|n| n.tag_name().name() == "DATABLOCK-REF")
-        .filter_map(|n| attr(n, "ID-REF").map(str::to_owned))
+    let datablock_refs = items(node, "DATABLOCK-REFS", "DATABLOCK-REF")
+        .filter_map(|n| n.attribute("ID-REF").map(str::to_owned))
         .collect();
 
     let mut sa2 = None;
@@ -393,7 +384,7 @@ fn parse_session(node: Node) -> Result<Session> {
     let mut checksums = HashMap::new();
     let mut signatures = HashMap::new();
 
-    for sec in children(node, "SECURITYS").filter(|n| n.tag_name().name() == "SECURITY") {
+    for sec in items(node, "SECURITYS", "SECURITY") {
         let Some(method) = text_child(sec, "SECURITY-METHOD") else {
             continue;
         };
@@ -451,7 +442,7 @@ fn parse_session(node: Node) -> Result<Session> {
         .unwrap_or(SpecVersion::V1_2_0);
 
     Ok(Session {
-        id: attr(node, "ID").unwrap_or_default().to_owned(),
+        id: id_of(node),
         short_name,
         long_name: text_child(node, "LONG-NAME"),
         expected_idents,
@@ -466,9 +457,8 @@ fn parse_session(node: Node) -> Result<Session> {
 }
 
 fn parse_datablock(node: Node) -> Result<DataBlock> {
-    let flashdata_ref = children_all(node)
-        .find(|n| n.tag_name().name() == "FLASHDATA-REF")
-        .and_then(|n| attr(n, "ID-REF"))
+    let flashdata_ref = child(node, "FLASHDATA-REF")
+        .and_then(|n| n.attribute("ID-REF"))
         .ok_or(FlashError::MissingChild {
             parent: "DATABLOCK",
             child: "FLASHDATA-REF",
@@ -482,10 +472,10 @@ fn parse_datablock(node: Node) -> Result<DataBlock> {
         .transpose()?;
 
     Ok(DataBlock {
-        id: attr(node, "ID").unwrap_or_default().to_owned(),
+        id: id_of(node),
         short_name: text_child(node, "SHORT-NAME").unwrap_or_default(),
         long_name: text_child(node, "LONG-NAME"),
-        block_type: BlockType::parse(attr(node, "TYPE").unwrap_or_default()),
+        block_type: BlockType::parse(node.attribute("TYPE").unwrap_or_default()),
         flashdata_ref,
         segments: collect(node, "SEGMENTS", "SEGMENT", parse_segment)?,
         own_idents: collect(node, "OWN-IDENTS", "OWN-IDENT", parse_ident)?,
@@ -502,7 +492,7 @@ fn parse_segment(node: Node) -> Result<Segment> {
         .and_then(|s| parse_radix(&s, 16, "SOURCE-START-ADDRESS"))?;
 
     Ok(Segment {
-        id: attr(node, "ID").unwrap_or_default().to_owned(),
+        id: id_of(node),
         short_name: text_child(node, "SHORT-NAME").unwrap_or_default(),
         source_start_address: address,
         compressed_size: text_child(node, "COMPRESSED-SIZE")
@@ -525,11 +515,10 @@ fn parse_flashdata(node: Node) -> Result<FlashData> {
         .unwrap_or_default();
 
     Ok(FlashData {
-        id: attr(node, "ID").unwrap_or_default().to_owned(),
+        id: id_of(node),
         short_name: text_child(node, "SHORT-NAME").unwrap_or_default(),
-        dataformat: children_all(node)
-            .find(|n| n.tag_name().name() == "DATAFORMAT")
-            .and_then(|n| attr(n, "SELECTION"))
+        dataformat: child(node, "DATAFORMAT")
+            .and_then(|n| n.attribute("SELECTION"))
             .map(str::to_owned),
         encrypt_compress_method: ecm,
         data,
@@ -554,18 +543,16 @@ fn parse_ident(node: Node) -> Result<Ident> {
 }
 
 fn parse_connector(node: Node) -> Result<EcuMemConnector> {
-    let session_descs = children(node, "SESSION-DESCS")
-        .filter(|n| n.tag_name().name() == "SESSION-DESC")
+    let session_descs = items(node, "SESSION-DESCS", "SESSION-DESC")
         .map(|n| SessionDesc {
             short_name: text_child(n, "SHORT-NAME").unwrap_or_default(),
-            direction: attr(n, "DIRECTION").map(str::to_owned),
+            direction: n.attribute("DIRECTION").map(str::to_owned),
             session_snref: snref(n, "SESSION-SNREF"),
             diag_comm_snref: snref(n, "DIAG-COMM-SNREF"),
         })
         .collect();
 
-    let ident_descs = children(node, "IDENT-DESCS")
-        .filter(|n| n.tag_name().name() == "IDENT-DESC")
+    let ident_descs = items(node, "IDENT-DESCS", "IDENT-DESC")
         .map(|n| IdentDesc {
             diag_comm_snref: snref(n, "DIAG-COMM-SNREF"),
             ident_if_snref: snref(n, "IDENT-IF-SNREF"),
@@ -574,17 +561,15 @@ fn parse_connector(node: Node) -> Result<EcuMemConnector> {
         .collect();
 
     Ok(EcuMemConnector {
-        id: attr(node, "ID").unwrap_or_default().to_owned(),
+        id: id_of(node),
         short_name: text_child(node, "SHORT-NAME").unwrap_or_default(),
         session_descs,
         ident_descs,
-        ecu_mem_ref: children_all(node)
-            .find(|n| n.tag_name().name() == "ECU-MEM-REF")
-            .and_then(|n| attr(n, "ID-REF"))
+        ecu_mem_ref: child(node, "ECU-MEM-REF")
+            .and_then(|n| n.attribute("ID-REF"))
             .map(str::to_owned),
-        layer_refs: children(node, "LAYER-REFS")
-            .filter(|n| n.tag_name().name() == "LAYER-REF")
-            .filter_map(|n| attr(n, "ID-REF").or_else(|| attr(n, "DOCREF")))
+        layer_refs: items(node, "LAYER-REFS", "LAYER-REF")
+            .filter_map(|n| n.attribute("ID-REF").or_else(|| n.attribute("DOCREF")))
             .map(str::to_owned)
             .collect(),
     })
@@ -596,16 +581,14 @@ fn parse_connector(node: Node) -> Result<EcuMemConnector> {
 /// children count, so a nested `SDG` does not leak into its parent.
 fn parse_sdgs(node: Node) -> HashMap<String, HashMap<String, String>> {
     let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
-    for sdg in children(node, "SDGS").filter(|n| n.tag_name().name() == "SDG") {
-        let Some(caption) = children_all(sdg)
-            .find(|n| n.tag_name().name() == "SDG-CAPTION")
-            .and_then(|c| text_child(c, "SHORT-NAME"))
+    for sdg in items(node, "SDGS", "SDG") {
+        let Some(caption) = child(sdg, "SDG-CAPTION").and_then(|c| text_child(c, "SHORT-NAME"))
         else {
             continue;
         };
         let entry = out.entry(caption).or_default();
         for sd in children_all(sdg).filter(|n| n.tag_name().name() == "SD") {
-            if let (Some(si), Some(text)) = (attr(sd, "SI"), sd.text()) {
+            if let (Some(si), Some(text)) = (sd.attribute("SI"), sd.text()) {
                 entry.insert(si.to_owned(), text.trim().to_owned());
             }
         }
@@ -636,8 +619,18 @@ fn children<'a, 'i>(node: Node<'a, 'i>, wrapper: &str) -> impl Iterator<Item = N
     child(node, wrapper).into_iter().flat_map(children_all)
 }
 
-fn attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
-    node.attribute(name)
+/// The `item` elements under `node`'s `wrapper` child.
+fn items<'a, 'i>(
+    node: Node<'a, 'i>,
+    wrapper: &str,
+    item: &'a str,
+) -> impl Iterator<Item = Node<'a, 'i>> {
+    children(node, wrapper).filter(move |n| n.tag_name().name() == item)
+}
+
+/// The element's `ID` attribute, or empty.
+fn id_of(node: Node) -> String {
+    node.attribute("ID").unwrap_or_default().to_owned()
 }
 
 fn text_child(node: Node, name: &str) -> Option<String> {
@@ -649,7 +642,7 @@ fn text_child(node: Node, name: &str) -> Option<String> {
 
 fn snref(node: Node, name: &str) -> Option<String> {
     child(node, name)
-        .and_then(|n| attr(n, "SHORT-NAME"))
+        .and_then(|n| n.attribute("SHORT-NAME"))
         .map(str::to_owned)
 }
 
@@ -657,13 +650,10 @@ fn snref(node: Node, name: &str) -> Option<String> {
 fn collect<'a, 'i, T>(
     node: Node<'a, 'i>,
     wrapper: &str,
-    item: &str,
+    item: &'a str,
     f: impl Fn(Node<'a, 'i>) -> Result<T>,
 ) -> Result<Vec<T>> {
-    children(node, wrapper)
-        .filter(|n| n.tag_name().name() == item)
-        .map(f)
-        .collect()
+    items(node, wrapper, item).map(f).collect()
 }
 
 fn parse_hex(s: &str, context: &str) -> Result<Vec<u8>> {

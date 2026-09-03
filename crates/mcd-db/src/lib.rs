@@ -1,27 +1,13 @@
 //! Loader and codec for the decompiled ASAM-2 MCD diagnostic database.
 //!
-//! The `MCD_Data_Output` data set is a directory tree (or a packed
-//! `MCD_Data_Output.zip`) produced by the `mcd-extract` tool, one sub-tree
-//! per platform (`VW37X`, `AU37X`, ...).  Every section — `PIDs/MWB_*`,
-//! `Adapts/ADP_*`, `Coding/VRC_*`, `DTCs/DTCDOP_*`, `FreezeFrame/FF_*`,
-//! `Patterns/PAT_*`, `BasicSettings/BS_*`, `OutputTests/OT_*` and
-//! `Routing/routing.*` — deserialises straight into the shared
-//! [`mcd_schema`] types (re-exported through [`model`]).
-//!
-//! Section files come in two interchangeable forms: JSON (`.json`, what
-//! `mcd-extract` writes) and postcard (`.postcard`, the compact binary form
-//! `pack-data` builds for the runtime ZIP).  Loaders pick the deserializer by
-//! file extension — see [`decode`].
-//!
-//! Everything is loaded **on demand** per ECU module — the full data set is
-//! multi-GB uncompressed.
+//! `MCD_Data_Output` (a directory tree or packed ZIP from `mcd-extract` /
+//! `pack-data`) deserialises into the shared [`mcd_schema`] types, re-exported
+//! through [`model`]. Section files are `.json` or `.postcard` — [`decode`]
+//! picks by extension. Everything loads on demand through [`index`].
 
-pub mod adapts;
 pub mod basic_settings;
 pub mod codec;
-pub mod coding;
 pub mod decode;
-pub mod dtcs;
 pub mod encode;
 pub mod freezeframe;
 pub mod index;

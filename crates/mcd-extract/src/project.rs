@@ -1,13 +1,9 @@
-//! `Project` — the `ObjectLoader` equivalent: a project directory with its
-//! string pools and every pool pre-opened.
-//!
-//! All of a project's pools are opened up front in `Project::open`, so the
-//! struct is fully immutable afterwards (`Send + Sync`, no interior
-//! mutability). Object lookup is then a lock-free `HashMap` read — a single
-//! shared `&Project` drives fully parallel extraction with zero contention.
+//! `Project` — a project directory with its string pools and every pool
+//! pre-opened. Immutable after `Project::open` (`Send + Sync`), so one shared
+//! `&Project` drives parallel extraction with lock-free lookups.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use mcd_objects::Value;
@@ -15,9 +11,9 @@ use mcd_pbl::Pool;
 use mcd_strings::StringStorage;
 
 use crate::error::{ExtractError, Result};
+use crate::table_refs::map_entry;
 
 pub struct Project {
-    dir: PathBuf,
     strings: Arc<StringStorage>,
     pools: HashMap<String, Pool>,
 }
@@ -28,38 +24,21 @@ impl Project {
     pub fn open(dir: impl Into<PathBuf>) -> Result<Project> {
         let dir = dir.into();
         let strings = Arc::new(StringStorage::load(&dir)?);
-
-        let entries = std::fs::read_dir(&dir).map_err(|e| ExtractError::Io {
+        let io = |source| ExtractError::Io {
             path: dir.clone(),
-            source: e,
-        })?;
+            source,
+        };
+
         let mut pools = HashMap::new();
-        for entry in entries {
-            let path = entry
-                .map_err(|e| ExtractError::Io {
-                    path: dir.clone(),
-                    source: e,
-                })?
-                .path();
+        for entry in std::fs::read_dir(&dir).map_err(io)? {
+            let path = entry.map_err(io)?.path();
             if path.extension().is_some_and(|x| x == "db") {
                 let pool_id = path.file_stem().unwrap().to_string_lossy().into_owned();
                 let pool = Pool::open(&dir, &pool_id)?;
                 pools.insert(pool_id, pool);
             }
         }
-        Ok(Project {
-            dir,
-            strings,
-            pools,
-        })
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    pub fn strings(&self) -> &StringStorage {
-        &self.strings
+        Ok(Project { strings, pools })
     }
 
     /// Every pool id in the project directory, unordered.
@@ -67,14 +46,9 @@ impl Project {
         self.pools.keys().map(String::as_str)
     }
 
-    /// Load and parse **every** object of one pool.
-    ///
-    /// Object-by-name lookup ([`Project::load_object_by_id`]) is the normal
-    /// path; this exists for pools whose contents are not addressable by a
-    /// known name — the vehicle-information pool, whose logical links carry
-    /// generated `object_XXXXXXXX` ids. Only use it on small pools: it
-    /// decompresses and parses the lot. Objects that fail to parse are
-    /// skipped rather than failing the pool.
+    /// Parse **every** object of one pool — for pools whose objects have
+    /// generated ids (the vehicle-information pool). Small pools only.
+    /// Objects that fail to parse are skipped.
     pub fn load_pool_objects(&self, pool_id: &str) -> Result<Vec<Value>> {
         let pool = self.pool(pool_id)?;
         let mut out = Vec::with_capacity(pool.len());
@@ -127,30 +101,20 @@ impl Project {
 
     /// Resolve a DOP reference that may omit its pool id, by searching the
     /// `dop_refs_map` of each layer-data object in order.
-    pub fn load_dop_without_pool_id(&self, layers: &[Value], reference: &Value) -> Result<Value> {
+    pub fn load_dop_without_pool_id(&self, layers: &[&Value], reference: &Value) -> Result<Value> {
         let (pool_id, object_id) = decode_reference(reference)?;
         if let Some(pool_id) = pool_id {
             return self.load_object_by_id(pool_id, object_id);
         }
-        for layer in layers {
-            let Some(Value::List(map)) = layer.as_obj().and_then(|o| o.get("dop_refs_map")) else {
-                continue;
-            };
-            for entry in map {
-                let entry = match entry.as_obj() {
-                    Some(e) => e,
-                    None => continue,
-                };
-                if entry.get("map_key").and_then(Value::as_str) == Some(object_id) {
-                    if let Some(reference) = entry.get("reference") {
-                        return self.load_object_by_reference(reference);
-                    }
-                }
-            }
-        }
-        Err(ExtractError::parse(format!(
-            "could not find DOP reference: {object_id}"
-        )))
+        layers
+            .iter()
+            .find_map(|layer| map_entry(layer, "dop_refs_map", object_id))
+            .map(|reference| self.load_object_by_reference(reference))
+            .unwrap_or_else(|| {
+                Err(ExtractError::parse(format!(
+                    "could not find DOP reference: {object_id}"
+                )))
+            })
     }
 }
 

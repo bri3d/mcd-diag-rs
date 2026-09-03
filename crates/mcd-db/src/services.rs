@@ -1,38 +1,14 @@
 //! Semantic-tagged diagnostic services in `Services/<platform>/<bv>/SVC_<bv>`.
 //!
-//! `mcd-extract` resolves each base variant's ODX layer stack — its parent
-//! layers minus the diag-coms it declines to inherit — and writes what the
-//! ECU implements, request bytes included:
-//!
-//! ```jsonc
-//! {
-//!   "bv_short_name": "BV_EnginContrModul1UDS",
-//!   "services": [
-//!     {
-//!       "short_name": "DiagnServi_ClearResetEmissRelatDiagnInfor",
-//!       "semantic": "FAULTCLEAR",
-//!       "addressing": "Functional",
-//!       "request_bytes": "04"
-//!     }
-//!   ]
-//! }
-//! ```
-//!
-//! Ordered by preference: physical before functional, widest DTC group first.
-//! An emissions ECU does not inherit the generic `14 FF FF FF`, so the engine
-//! controller's only clear is OBD mode `04`, functionally addressed.
+//! See [`mcd_schema::ServicesFile`]. `mcd-extract` resolves each base
+//! variant's layer stack (parents minus not-inherited diag-coms) and writes
+//! what the ECU implements, request bytes included, ordered physical before
+//! functional and widest DTC group first — so the first entry is the default.
 
-use crate::decode::{self, SectionError};
 pub use crate::model::{Addressing, DiagService, ServicesFile};
 
 /// The MCD semantic for a fault-memory clear.
 pub const FAULTCLEAR: &str = "FAULTCLEAR";
-
-/// Parse `SVC_<bv>` bytes already read. `label` selects the format by
-/// extension (see [`crate::decode`]).
-pub fn parse_services(bytes: &[u8], label: &str) -> Result<ServicesFile, SectionError> {
-    decode::parse(bytes, label)
-}
 
 /// One ready-to-send fault clear.
 #[derive(Debug, Clone, PartialEq, Eq)]

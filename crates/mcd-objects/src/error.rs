@@ -13,8 +13,9 @@ pub enum ObjError {
     BadEnum { enum_name: &'static str, value: u32 },
     #[error("native string stored as a hash (unsupported)")]
     NativeStringHash,
+    /// The stream broke a format invariant the loaders rely on.
     #[error("{object}: {detail}")]
-    Assert {
+    Invariant {
         object: &'static str,
         detail: String,
     },
@@ -27,8 +28,8 @@ pub enum ObjError {
 pub type Result<T> = std::result::Result<T, ObjError>;
 
 impl ObjError {
-    pub(crate) fn assert(object: &'static str, detail: impl Into<String>) -> ObjError {
-        ObjError::Assert {
+    pub(crate) fn invariant(object: &'static str, detail: impl Into<String>) -> ObjError {
+        ObjError::Invariant {
             object,
             detail: detail.into(),
         }

@@ -17,8 +17,8 @@ use mcd_db::mwb::Mwb;
 use mcd_db::patterns::match_variant;
 use mcd_db::routing::{load_routing, CanAddresses, ECM_DEFAULTS};
 
-use crate::message::{ConnectOutcome, Message};
-use crate::state::{InterfaceKind, State, Status};
+use crate::message::Message;
+use crate::state::{EcuSession, InterfaceKind, State, Status, Tab};
 use crate::transport::{self, InitWaiter, SessionHandle};
 
 pub fn connect(state: &mut State) -> Task<Message> {
@@ -53,9 +53,8 @@ pub fn connect(state: &mut State) -> Task<Message> {
         bv.name
     ));
 
-    // The node → base-variant resolver is a pure database step, but it needs
-    // the platform's routing table, so it is built here where the index is in
-    // hand and moved into the connect task.
+    // Needs the platform's routing table, so built here and moved into the
+    // task.
     let resolver = state
         .index
         .as_ref()
@@ -63,10 +62,8 @@ pub fn connect(state: &mut State) -> Task<Message> {
         .and_then(|(idx, plat)| load_routing(&idx.source, plat))
         .map(|table| Arc::new(NodeResolver::new(&table)));
 
-    // Store the handle now so subsequent ops can use it; the actor is spawned
-    // in the task below (it needs a tokio runtime context). On a reconnect,
-    // await the previous session's `transport_done` first so the new device
-    // open can't race the old (blocking) J2534 teardown.
+    // The actor is spawned inside the task (it needs a tokio context), after
+    // the previous session's `transport_done`.
     let stmin_us = state.stmin_us();
     let prev_done = state.transport_done.take();
     let (handle, rx) = transport::channel();
@@ -86,72 +83,33 @@ pub fn connect(state: &mut State) -> Task<Message> {
 
 pub fn handle_connect_result(
     state: &mut State,
-    result: Result<ConnectOutcome, String>,
+    result: Result<EcuSession, String>,
 ) -> Task<Message> {
     match result {
-        Ok(outcome) => {
-            state.session.identification = outcome.identification;
-            state.session.detected_ev = outcome.detected_ev.clone();
-            state.session.mwb = Some(outcome.mwb.clone());
-            state.session.dtcs = None;
-            state.session.basic_settings = outcome.basic_settings.clone();
-            state.session.output_tests = outcome.output_tests.clone();
-            state.session.adapts = outcome.adapts.clone();
-            state.session.coding = outcome.coding.clone();
-            state.session.freeze_frames = outcome.freeze_frames.clone();
-            state.session.installation = outcome.installation.clone();
-            state.session.node_resolver = outcome.node_resolver.clone();
-            state.session.clears = outcome.clears.clone();
-            state.session.services = outcome.services.clone();
-            // The staged plan belongs to the module that was connected.
-            state.flash_candidates.clear();
-            state.selected_flash = None;
-            state.flash_confirm = false;
-            state.flash_load_error = None;
-            state.flash_run = crate::state::FlashRunState::Idle;
-            state.clear_confirm = None;
-            state.freeze_frames_for_dtc.clear();
-            state.install_raw.clear();
-            state.install_rows.clear();
-            // The installation list is gateway-only: land on it when it is
-            // there — it is the whole-vehicle view, and the reason to open the
-            // gateway at all — and fall back to Identification otherwise, so a
-            // reconnect to another module is never left on a tab that vanished.
-            state.tab = if state.tab_available(crate::state::Tab::InstallationList) {
-                crate::state::Tab::InstallationList
+        Ok(session) => {
+            state.session = session;
+            state.reset_module_state();
+            // Land on the installation list when the module has one; otherwise
+            // keep the tab if it still exists.
+            state.tab = if state.tab_available(Tab::InstallationList) {
+                Tab::InstallationList
             } else if state.tab_available(state.tab) {
                 state.tab
             } else {
-                crate::state::Tab::Identification
+                Tab::Identification
             };
             state.status = Status::Connected;
-            let bs_count = outcome
-                .basic_settings
-                .as_ref()
-                .map(|f| f.routines.len())
-                .unwrap_or(0);
-            let ot_count = outcome
-                .output_tests
-                .as_ref()
-                .map(|f| f.tests.len())
-                .unwrap_or(0);
-            let adapt_count = outcome.adapts.as_ref().map(|v| v.len()).unwrap_or(0);
-            let coding_count = outcome.coding.as_ref().map(|v| v.len()).unwrap_or(0);
-            let ff_count = outcome
-                .freeze_frames
-                .as_ref()
-                .map(|f| f.records.len())
-                .unwrap_or(0);
+            let s = &state.session;
             state.log(format!(
                 "Connected — {} identification fields, {} DIDs, {} adapts, {} coding, {} FF records, {} routines, {} output tests, EV={}",
-                state.session.identification.len(),
-                outcome.mwb.dids.len(),
-                adapt_count,
-                coding_count,
-                ff_count,
-                bs_count,
-                ot_count,
-                outcome.detected_ev.as_deref().unwrap_or("<unknown>")
+                s.identification.len(),
+                s.mwb.as_ref().map_or(0, |m| m.dids.len()),
+                s.adapts.as_ref().map_or(0, |v| v.len()),
+                s.coding.as_ref().map_or(0, |v| v.len()),
+                s.freeze_frames.as_ref().map_or(0, |f| f.records.len()),
+                s.basic_settings.as_ref().map_or(0, |f| f.routines.len()),
+                s.output_tests.as_ref().map_or(0, |f| f.tests.len()),
+                s.detected_ev.as_deref().unwrap_or("<unknown>")
             ));
             Task::none()
         }
@@ -180,16 +138,15 @@ pub fn build_interface(state: &State) -> Result<Interface, String> {
             native_isotp: true,
         }),
         InterfaceKind::DoIp => {
-            let host = state.doip_host.trim();
+            let host = state.doip.host.trim();
             if host.is_empty() {
                 Err("DoIP interface needs an entity host — scan, or type one".into())
             } else {
-                // The scan is the only thing that knows which NIC the entity
-                // answered on, and on a host with several link-local
-                // interfaces the routing table's pick is a coin flip. A
-                // hand-typed host that no scan found leaves it to the routes.
+                // Bind to the NIC the scan saw the entity on; a host nothing
+                // discovered is left to the routing table.
                 let bind = state
-                    .doip_entities
+                    .doip
+                    .entities
                     .iter()
                     .find(|e| e.host == host)
                     .and_then(|e| e.local)
@@ -229,7 +186,7 @@ async fn do_connect(
     init: InitWaiter,
     bv: BaseVariantIndex,
     node_resolver: Option<Arc<NodeResolver>>,
-) -> Result<ConnectOutcome, String> {
+) -> Result<EcuSession, String> {
     init.await
         .map_err(|_| "transport actor exited before initialising".to_string())??;
 
@@ -290,10 +247,8 @@ async fn do_connect(
                 None
             }
         });
-    // EV-then-BV: most ECU variants have no `FF_EV_*` file of their own and
-    // inherit the base variant's freeze-frame definition (see
-    // `load_freezeframe`).  Without the fallback, `0x19 0x06` responses from
-    // e.g. any of the 800-odd VW37X engine variants decode to nothing at all.
+    // EV first, then the BV's `FF_BV_*` — most variants have no FF file of
+    // their own.
     let freeze_frames = bv
         .load_freezeframe(detected_ev.as_deref())
         .and_then(|r| match r {
@@ -311,9 +266,8 @@ async fn do_connect(
         adapts.as_deref(),
     )));
 
-    // The resolved service catalog — a base-variant property, resolved at
-    // extract time. The fault clears come out of it, and the Flash tab
-    // encodes the whole programming sequence from it.
+    // Per-BV service catalog: source of the fault clears and the Flash tab's
+    // programming sequence.
     let services = match bv.load_services() {
         Some(Ok(file)) => Some(Arc::new(file)),
         Some(Err(e)) => {
@@ -327,10 +281,11 @@ async fn do_connect(
         .map(mcd_db::services::clear_requests)
         .unwrap_or_default();
 
-    Ok(ConnectOutcome {
+    Ok(EcuSession {
         identification,
         detected_ev,
-        mwb: Arc::new(mwb),
+        mwb: Some(Arc::new(mwb)),
+        dtcs: None,
         basic_settings,
         output_tests,
         adapts,

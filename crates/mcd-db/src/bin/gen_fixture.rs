@@ -12,22 +12,13 @@
 //!   [--ev EV_ECM...] [--out ecm.can] [--dtc-count 6]
 //! ```
 //!
-//! The emitted fixture carries the `# mode: interactive` directive, so the
-//! adapter answers requests by table lookup rather than in sequence (see
-//! `mqb_transport::fake_adapter`).  It contains:
-//!
-//! * `0xF19E` / `0xF1A2` — the ODX file identifier / version of the chosen
-//!   ECU variant, so the GUI's variant detection loads the matching data;
-//! * a `0x22` read for every identification DID, every MWB measured-value
-//!   DID, and every adaptation / coding DID, answered with a synthesized
-//!   payload of the correct length (see [`mcd_db::synth`]);
-//! * a `0x19 0x02` DTC list plus a `0x19 0x06` freeze frame per DTC;
-//! * a `0x22 0102` Basic Settings Status read, answered "finished", when the
-//!   variant has Basic Settings — the GUI polls that DID while a routine
-//!   runs, so an offline routine run terminates after one poll.
-//!
-//! Sessions, writes, Output Tests and routine start/stop are answered by
-//! the adapter's generic synthetic handlers — no fixture entry needed.
+//! The fixture is `# mode: interactive` (request-keyed table lookup). It
+//! carries `0xF19E`/`0xF1A2` for the chosen variant, a `0x22` read for every
+//! identification / MWB / adaptation / coding DID (payloads from
+//! [`mcd_db::synth`]), a `0x19 0x02` DTC list with a `0x19 0x06` freeze frame
+//! each, the BV's fault clears, and the Basic Settings status DID. Sessions,
+//! writes, Output Tests and routine start/stop are answered synthetically by
+//! the adapter and need no entry.
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -36,10 +27,12 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
+use mcd_db::encode::hex_bytes;
+use mcd_db::index::find_revision_tolerant;
 use mcd_db::index::{BaseVariantIndex, McdIndex};
 use mcd_db::model::{DidDef, EcuVariantPattern};
+use mcd_db::routing;
 use mcd_db::synth::synth_structure;
-use mcd_db::{mwb, routing};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -80,8 +73,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         .init();
 
     let args = Args::parse();
-    // Accept either a loose MCD directory or a packed `MCD_Data_Output.zip`
-    // — the two source kinds `McdIndex` (and the GUI) already support.
     let idx = if args
         .mcd_root
         .extension()
@@ -121,8 +112,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     tracing::info!(ev = %ev, file_id = %file_id, file_ver = %file_ver, "selected ECU variant");
 
     // ── Resolve CAN addresses (same source the GUI uses) ───────────────────
-    // `RoutingCache::get` reads `Routing/<platform>/routing.json` and falls
-    // back to the ECM defaults (with a warning) when the BV isn't listed.
     let addr = routing::RoutingCache::new().get(&idx.source, &args.platform, &args.bv);
     tracing::info!(
         tx = format!("0x{:X}", addr.tx),
@@ -133,28 +122,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     // ── Build the fixture body ─────────────────────────────────────────────
     let mut fx = Fixture::new(addr.tx, addr.rx);
 
-    // F19E / F1A2 must carry the real pattern values so the GUI detects the
-    // same variant this fixture was generated for.
+    // The pattern's real values, so the GUI detects the same variant.
     fx.did(0xF19E, file_id.as_bytes());
     fx.did(0xF1A2, file_ver.as_bytes());
 
-    // Basic Settings status DID (0x22 0102) — emitted first so it wins the
-    // DID de-dup if it ever collides with a measured-value / adaptation DID.
+    // Emitted first: the first definition of a DID wins de-duplication.
     let bs_status = emit_basic_settings(&mut fx, bv, &ev);
     tracing::info!(bs_status, "emitted Basic Settings Status DID");
 
-    // MWB measured-value DIDs (BV table with the EV table overlaid).
-    let mut mwb_table = mwb::Mwb::default();
-    if let Some(r) = bv.load_bv_pids() {
-        mwb_table = r?;
-    }
+    let mut mwb_table = bv.load_bv_pids().transpose()?.unwrap_or_default();
     if let Some(r) = bv.load_ev_pids(&ev) {
         mwb_table = mwb_table.overlay(r?);
     }
     let mwb_count = emit_dids(&mut fx, mwb_table.dids.values());
     tracing::info!(mwb_count, "emitted MWB DIDs");
 
-    // Adaptation and Coding DIDs.
     let adapt_count = match bv.load_ev_adapts(&ev) {
         Some(r) => emit_dids(&mut fx, r?.iter()),
         None => 0,
@@ -169,7 +151,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         "emitted adaptation / coding DIDs"
     );
 
-    // Remaining well-known identification DIDs not covered above.
     let mut id_count = 0;
     for record in mqb_modules::DATA_RECORDS {
         if fx.has(record.address) {
@@ -180,13 +161,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     tracing::info!(id_count, "emitted identification DIDs");
 
-    // DTC list (0x19 0x02 0xFF) + a freeze frame per DTC (0x19 0x06).
     let dtc_count = emit_dtcs(&mut fx, bv, &ev, args.dtc_count)?;
     tracing::info!(dtc_count, "emitted DTCs");
 
-    // The fault clears this BV implements. The adapter's synthetic responder
-    // covers `0x14` but not OBD mode `04`, and interactive lookup is keyed on
-    // the request bytes alone — so a functional clear is answered too.
+    // The adapter synthesises `0x14` but not OBD mode `04`, so every clear
+    // gets an entry.
     let clear_count = emit_clears(&mut fx, bv);
     tracing::info!(clear_count, "emitted fault clears");
 
@@ -201,8 +180,6 @@ fn main() -> Result<(), Box<dyn Error>> {
          # odx_file_identifier={file_id}  odx_file_version={file_ver}\n\
          # CAN: tester->ECU 0x{:X}  ECU->tester 0x{:X}\n\
          # Select interface \"Fake\" in the GUI and point it at this file.\n\
-         # Note: the Basic Settings Status DID (0x0102) is answered\n\
-         #       \"finished\", so an offline routine run completes in one poll.\n\
          #\n\
          # mode: interactive\n\n",
         args.platform, args.bv, ev, addr.tx, addr.rx,
@@ -268,8 +245,7 @@ impl Fixture {
 }
 
 fn fmt_line(dir: char, id: u32, uds: &[u8]) -> String {
-    let hex: Vec<String> = uds.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{dir} {id:X} {}\n", hex.join(" "))
+    format!("{dir} {id:X} {}\n", hex_bytes(uds))
 }
 
 /// Emit a `0x22` pair for every DID in `defs`, synthesizing each payload.
@@ -300,28 +276,21 @@ fn emit_dtcs(
     };
     let chosen: Vec<_> = dtcs.into_iter().take(limit).collect();
 
-    // 0x19 0x02 0xFF — ReportDTCByStatusMask.  Response is the status
-    // availability mask followed by 4-byte (3-byte DTC + status) groups.
-    // The 3-byte wire DTC is the MCD `trouble_code` — that is the key the
-    // GUI looks DTC descriptions up by.
+    // 0x19 0x02 0xFF: availability mask, then (3-byte DTC, status) groups.
+    // The wire DTC is the MCD `trouble_code` the GUI keys descriptions by.
     const STATUSES: [u8; 2] = [0x2F, 0x08]; // active / confirmed-only
     let mut resp = vec![0x59, 0x02, 0xFF];
     for (i, dtc) in chosen.iter().enumerate() {
-        let tc = dtc.trouble_code;
-        resp.extend_from_slice(&[(tc >> 16) as u8, (tc >> 8) as u8, tc as u8]);
+        resp.extend_from_slice(&dtc_bytes(dtc.trouble_code));
         resp.push(STATUSES[i % STATUSES.len()]);
     }
     fx.request(&[0x19, 0x02, 0xFF]);
     fx.response(&resp);
 
     // 0x19 0x06 <DTC> 0xFF — one extended-data (freeze-frame) record each.
-    let catalog = match bv.load_freezeframe(Some(ev)) {
-        Some(r) => r.ok(),
-        None => None,
-    };
+    let catalog = bv.load_freezeframe(Some(ev)).and_then(Result::ok);
     for (i, dtc) in chosen.iter().enumerate() {
-        let tc = dtc.trouble_code;
-        let dtc3 = [(tc >> 16) as u8, (tc >> 8) as u8, tc as u8];
+        let dtc3 = dtc_bytes(dtc.trouble_code);
         let status = STATUSES[i % STATUSES.len()];
 
         // Pick a freeze-frame schema; fall back to a tiny zeroed record.
@@ -346,6 +315,12 @@ fn emit_dtcs(
     Ok(chosen.len())
 }
 
+/// The 3-byte wire form of a 24-bit DTC.
+fn dtc_bytes(trouble_code: u32) -> [u8; 3] {
+    let [_, b1, b2, b3] = trouble_code.to_be_bytes();
+    [b1, b2, b3]
+}
+
 // ─── Basic Settings ─────────────────────────────────────────────────────────
 
 /// Emit a positive response for every fault clear in the BV's service catalog.
@@ -361,19 +336,15 @@ fn emit_clears(fx: &mut Fixture, bv: &BaseVariantIndex) -> usize {
     clears.len()
 }
 
-/// VW-standard DID `0x0102` — "Basic Settings Status".  The GUI polls it
-/// (`22 01 02`) while a basic-setting routine runs; this is universal across
-/// all MCD data.  Mirrors `mcd_diag_gui::ops::BASIC_SETTING_STATUS_DID`.
+/// VW DID 0x0102 "Basic Settings Status" (the GUI polls it while a routine
+/// runs; `tabs/basic_settings.rs`). Answered "finished" so one poll ends.
 const BASIC_SETTING_STATUS_DID: u16 = 0x0102;
 
 /// "Basic Settings Status" byte: bit 4 (`0x10`) = finished.
 const BASIC_SETTING_FINISHED: u8 = 0x10;
 
-/// Emit the Basic Settings Status DID (`0x22 0102`) when the variant has any
-/// Basic Settings.  The GUI polls that DID after starting a routine; answer
-/// it "finished" so an offline run terminates after a single poll.  Routine
-/// start/stop and the fingerprint writes are answered synthetically by the
-/// adapter and need no fixture entry.  Returns 1 when emitted, else 0.
+/// Emit the status DID when the variant has any Basic Settings. Returns 1
+/// when emitted, else 0.
 fn emit_basic_settings(fx: &mut Fixture, bv: &BaseVariantIndex, ev: &str) -> usize {
     let file = match bv.load_ev_basic_settings(ev) {
         Some(Ok(f)) => f,
@@ -401,15 +372,9 @@ fn pick_pattern<'a>(
     let Some(wanted) = wanted else {
         return Ok(&patterns[0]);
     };
-    if let Some(p) = patterns.iter().find(|p| p.short_name == wanted) {
-        return Ok(p);
-    }
-    let target = strip_revision(wanted);
-    if let Some(p) = patterns
-        .iter()
-        .find(|p| strip_revision(&p.short_name) == target)
-    {
-        return Ok(p);
+    let names = patterns.iter().map(|p| p.short_name.as_str());
+    if let Some(name) = find_revision_tolerant(names, wanted) {
+        return Ok(patterns.iter().find(|p| p.short_name == name).unwrap());
     }
     Err(format!(
         "EV '{wanted}' not found. Available: {}",
@@ -420,17 +385,6 @@ fn pick_pattern<'a>(
             .join(", ")
     )
     .into())
-}
-
-/// Drop a trailing `_NNN` revision suffix.
-fn strip_revision(short: &str) -> &str {
-    if let Some(pos) = short.rfind('_') {
-        let suffix = &short[pos + 1..];
-        if suffix.len() >= 2 && suffix.chars().all(|c| c.is_ascii_digit()) {
-            return &short[..pos];
-        }
-    }
-    short
 }
 
 /// A plausible identification-DID value for a [`mqb_modules::DataRecord`].
